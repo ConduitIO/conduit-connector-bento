@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -269,21 +271,18 @@ func (c *fileCheck) scan(f io.Reader) (int, error) {
 	return n, nil
 }
 
-// maxExactInt is the largest integer a float64 holds exactly.
-const maxExactInt = 1 << 53
-
-// checkNumbers refuses a number Bento would read wrongly: Bento decodes JSON
-// numbers into float64, which cannot hold a value outside its range (the scanner
-// fails) and silently rounds an integer above 2^53 (invariant 6).
+// checkNumbers refuses a number Bento would read wrongly. Bento decodes JSON
+// numbers into float64, which fails outside its range and silently rounds a
+// value with more digits than it holds (invariant 6). A number passes only when
+// float64 keeps its value: the shortest decimal that parses back to the same
+// float64 must equal the number as written, compared exactly (so 0.1, 1.5 and
+// 1e10 pass, and 0.1000000000000000055511151231257827, a 20-digit integer and
+// 1.00000000000000001e0 do not).
 func checkNumbers(v any) *Error {
 	switch t := v.(type) {
 	case json.Number:
-		f, err := strconv.ParseFloat(string(t), 64)
-		if err != nil {
-			return numErr("a number outside the range of a float64")
-		}
-		if !strings.ContainsAny(string(t), ".eE") && (f >= maxExactInt || f <= -maxExactInt) {
-			return numErr("an integer above 2^53, which Bento would round")
+		if !floatKeepsValue(string(t)) {
+			return numErr("a number that a float64 cannot hold exactly")
 		}
 	case map[string]any:
 		for _, e := range t {
@@ -307,4 +306,30 @@ func numErr(what string) *Error {
 		Msg: "an input file holds " + what + "; Bento's JSON scanner cannot deliver it unchanged",
 		Fix: "fix the file, or carry the number as a string",
 	}
+}
+
+// maxExponent bounds the exponent of a number before it is expanded: beyond it
+// the value is out of float64 range or an underflow to zero, and expanding a
+// huge power of ten would cost memory.
+const maxExponent = 400
+
+// floatKeepsValue reports whether the decimal literal s survives a round trip
+// through float64 unchanged.
+func floatKeepsValue(s string) bool {
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(strings.TrimPrefix(s[i+1:], "+"))
+		if err != nil || exp > maxExponent || exp < -maxExponent {
+			return false
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsInf(f, 0) {
+		return false
+	}
+	orig, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return false
+	}
+	back, ok := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
+	return ok && orig.Cmp(back) == 0
 }

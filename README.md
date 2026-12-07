@@ -256,8 +256,8 @@ duplicates are possible, loss is not.
   `max_buffer_size` (64 KiB by default) or a JSON document is malformed, and then reports the end of input. The connector
   checks the files itself, before it starts and again at the end of the input (the files must be unchanged, and the records
   delivered per file must equal what the scan counts), and fails with `bento.source.read_failed` instead of going idle. A file
-  replaced while it is read fails the same way; a file truncated while it is read delivers what remains. JSON numbers outside
-  float64, or integers above 2^53, are refused. `scanner.lines.max_buffer_size` must be 1024 to 67108864; `**` globs, `custom_delimiter` and
+  replaced while it is read fails the same way; a file truncated while it is read delivers what remains. JSON numbers that float64
+  cannot hold exactly (out of range, a 20-digit integer, more decimal digits than float64 keeps) are refused. `scanner.lines.max_buffer_size` must be 1024 to 67108864; `**` globs, `custom_delimiter` and
   `omit_empty` are not admitted.
 - **Failed writes.** Bento's file output can leave a partial line when a write fails. After any write or sync error the
   destination refuses every later `Write` (`bento.destination.output_unusable`, nothing written) until it is opened again,

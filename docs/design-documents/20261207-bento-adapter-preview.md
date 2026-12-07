@@ -230,10 +230,13 @@ error (invariants 3 and 6). Bento's public API gives a directly built component 
   not reproduce (EIO), fewer records arrive than the scan counts and the source stops (guards `bento-file-read-to-end`,
   `bento-file-count-check`; `TestFileInputLongLineFailsClosed`, `TestFileInputGrownLongLineFailsClosed`,
   `TestFileInputCountCheckCatchesDroppedRecord`, which feeds a valid file to a reader that silently drops one record).
-- The JSON mirror decodes into the same generic value Bento does (`any`), so a number outside float64 (`1e400`, which
-  Bento's scanner fails on, found in review at ebe26bc) fails at Open; it also refuses an integer above 2^53, which Bento
-  would round silently (invariant 6). Smaller JSON numbers pass through Bento as float64; a decimal with more digits than a
-  float64 holds is rounded by Bento and is not detected.
+- The JSON mirror decodes into the same generic value Bento does (`any`), so a document Bento fails on fails here too
+  (`1e400`, found in review at ebe26bc). Numbers are read as `json.Number` and refused unless float64 keeps the value:
+  the shortest decimal that parses back to the same float64 must equal the number as written, compared exactly as rationals
+  (`big.Rat`). `0.1`, `1.5`, `1e10` pass; `0.1000000000000000055511151231257827`, a 20-digit integer, `9007199254740993`
+  and `1.00000000000000001e0` are refused, because Bento would hand on a different value (invariant 6). Exponents beyond
+  400 are refused before expansion. What passes may still be re-printed by Bento in another textual form (`1e10` as
+  `10000000000`); the value is the same. `TestFloatKeepsValue`, `TestFileInputLongLineFailsClosed`.
 - Every matched file is `stat`ed by path and must be a regular file before it is opened, so a FIFO cannot block `Open`
   (`TestFIFOInPathsIsRefusedWithoutBlocking`). A file that does not exist, or patterns that match no file, stop the source at
   Open (Bento would retry the open silently forever).
