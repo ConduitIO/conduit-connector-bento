@@ -17,7 +17,7 @@ refused when the connector is configured, with a coded error. Records are
 acknowledged upstream only after Conduit has acknowledged them.
 
 Admitted in this preview: input `file` (replays from the start on every
-restart) and output `file` (requires `output.allowUnsyncedWrites`). Config
+restart) and output `file` (fsynced before it reports a write). Config
 values are static: Bloblang, interpolation, processors and Bento batching
 are refused.<!-- /readmegen:description -->
 
@@ -30,7 +30,7 @@ the configuration path and a suggested fix.
 | Kind | Component | Delivery class | Notes |
 | --- | --- | --- | --- |
 | input | `file` | R: replays from the start | No cursor. **Every start reads from the first line**, so a restart delivers records again. For resume, use Conduit's own file connector. `delete_on_finish` and `auto_replay_nacks` are forced off. |
-| output | `file` | D, with an opt-in | Appends one line per record and returns after the write. No `fsync`: set `output.allowUnsyncedWrites: "true"` to accept that a record reported as written survives a `kill -9` but not a power loss. `codec` is forced to `lines`. |
+| output | `file` | D: durable on return | Appends one line per record with `write(2)`, then the connector `fsync`s the file (and its directory) before `Write` returns, so Conduit acknowledges upstream only data that is on stable storage. If the sync fails, nothing is reported as written (`bento.destination.sync_failed`). `codec` is forced to `lines`. |
 
 That is the whole preview set: the preview ships the mechanism, and two components that exercise all of it without an
 external system. Further components are added one at a time, each with a real-system test (see
@@ -171,14 +171,6 @@ pipelines:
           # Type: string
           # Required: yes
           output.type: ""
-          # AllowUnsyncedWrites is the opt-in for outputs whose successful
-          # return means the data reached the operating system, not stable
-          # storage (the `file` output). With it a record reported as written
-          # survives a kill -9 of Conduit but can be lost on power loss or a
-          # kernel crash.
-          # Type: bool
-          # Required: no
-          output.allowUnsyncedWrites: "false"
           # Config is the output's own configuration as a YAML mapping, see
           # input.config. Values are static.
           # Type: string
@@ -266,16 +258,19 @@ duplicates are possible, loss is not.
 - **Ordering.** The destination writes a batch in order with one writer. The source preserves the order the Bento input
   delivers; whether an upstream's delivery order is its storage order is a property of that upstream and is not claimed.
 - **Shutdown.** Teardown nacks every open batch, then closes the input with `shutdownGrace` (default 30s). If the input does
-  not close in time the error is `bento.source.shutdown_unclean`; the upstream still holds the records.
+  not close in time, `Teardown` returns the coded error `bento.source.shutdown_unclean` (the destination returns
+  `bento.destination.shutdown_unclean` the same way). The connector cannot exit the plugin process itself; the SDK returns
+  the `Teardown` error to Conduit in the Teardown response, which is how Conduit learns the shutdown was unclean. The
+  upstream still holds the unacknowledged records.
 
 ### Error codes
 
 `bento.input.not_admitted`, `bento.input.class_refused`, `bento.output.not_admitted`, `bento.output.class_refused`,
-`bento.config.opt_in_required`, `bento.config.bloblang_unsupported`, `bento.config.require_violated`,
+`bento.config.bloblang_unsupported`, `bento.config.require_violated`,
 `bento.config.field_not_admitted`, `bento.config.invalid`, `bento.source.identity_changed`,
 `bento.source.position_invalid`, `bento.source.position_version`, `bento.source.shutdown_unclean`,
 `bento.source.start_failed`, `bento.source.read_failed`, `bento.source.ack_failed`, `bento.destination.start_failed`,
-`bento.destination.partial_write`, `bento.destination.write_failed`, `bento.destination.write_timeout`,
+`bento.destination.partial_write`, `bento.destination.write_failed`, `bento.destination.sync_failed`, `bento.destination.write_timeout`,
 `bento.destination.shutdown_unclean`. Messages have the form `<code>: <what> (<config path>); fix: <what to change>`
 and never contain configuration values.
 
@@ -304,7 +299,6 @@ pipelines:
         plugin: standalone:bento
         settings:
           output.type: file
-          output.allowUnsyncedWrites: "true"
           output.config: |
             path: /data/out/events.out.log
 ```

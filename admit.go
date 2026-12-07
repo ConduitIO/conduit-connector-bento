@@ -50,36 +50,21 @@ type admitted struct {
 	identity string
 }
 
-// optIns carries the connector's explicit opt-ins.
-type optIns struct {
-	allowUnsyncedWrites bool
-}
-
-func (o optIns) has(name string) bool {
-	switch name {
-	case optInUnsyncedWrites:
-		return o.allowUnsyncedWrites
-	default:
-		return false
-	}
-}
-
 // admitInput decides whether the input may run and returns the configuration to
 // run it with. It does not construct anything.
 func (m *manifest) admitInput(typ, configYAML string) (*admitted, error) {
-	return m.admit(kindInput, typ, configYAML, m.inputs, m.refusedInputs, optIns{})
+	return m.admit(kindInput, typ, configYAML, m.inputs, m.refusedInputs)
 }
 
 // admitOutput is admitInput for outputs.
-func (m *manifest) admitOutput(typ, configYAML string, opts optIns) (*admitted, error) {
-	return m.admit(kindOutput, typ, configYAML, m.outputs, m.refusedOutputs, opts)
+func (m *manifest) admitOutput(typ, configYAML string) (*admitted, error) {
+	return m.admit(kindOutput, typ, configYAML, m.outputs, m.refusedOutputs)
 }
 
 func (m *manifest) admit(
 	kind, typ, configYAML string,
 	entries map[string]*entry,
 	refused map[string]refusal,
-	opts optIns,
 ) (*admitted, error) {
 	typePath := kind + ".type"
 	cfgPath := kind + ".config"
@@ -116,12 +101,6 @@ func (m *manifest) admit(
 	}
 	for _, k := range sortedMapKeys(e.Forced) {
 		cfg[k] = e.Forced[k]
-	}
-
-	if e.OptIn != "" && !opts.has(e.OptIn) {
-		return nil, newErr(CodeOptInRequired, kind+"."+e.OptIn,
-			fmt.Sprintf("set %s.%s to true to accept this, or use a different %s", kind, e.OptIn, kind),
-			"%s %q is admitted only with an explicit opt-in: %s", kind, typ, e.OptInWhy)
 	}
 
 	return &admitted{entry: e, kind: kind, cfg: cfg, identity: identityHash(typ, e, cfg)}, nil

@@ -76,7 +76,7 @@ func runHelper(mode string) int {
 	src.config.Input = InputConfig{Type: os.Getenv(envInType), Config: os.Getenv(envInConfig)}
 	src.config.MaxPending, src.config.ShutdownGrace = 100, 5*time.Second
 	dst := &Destination{newWriter: buildOutput}
-	dst.config.Output = OutputConfig{Type: "file", Config: "path: " + os.Getenv(envOutPath), AllowUnsyncedWrites: true}
+	dst.config.Output = OutputConfig{Type: "file", Config: "path: " + os.Getenv(envOutPath)}
 	dst.config.WriteTimeout, dst.config.ShutdownGrace = 10*time.Second, 5*time.Second
 	ctx := context.Background()
 	for _, err := range []error{src.config.validate(admissions), dst.config.validate(admissions)} {

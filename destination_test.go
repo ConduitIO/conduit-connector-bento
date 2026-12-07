@@ -198,3 +198,46 @@ func TestRealOutputFailureWritesNothing(t *testing.T) {
 	is.Equal(CodeOf(err), CodeWriteFailed)
 	_ = d.Teardown(context.Background())
 }
+
+// TestAckOnlyAfterSync: the file output's data is made durable before Write
+// returns, so Conduit acknowledges upstream only after the sync (invariant 1).
+// The fake sync call records two things at the moment it runs: the data is
+// already in the file (the output wrote first) and Write has not returned.
+func TestAckOnlyAfterSync(t *testing.T) {
+	is := is.New(t)
+	path := filepath.Join(t.TempDir(), "out.log")
+	d := openFileDestination(t, path)
+
+	var syncedBeforeReturn, returned bool
+	var linesAtSync int
+	orig := syncPath
+	t.Cleanup(func() { syncPath = orig })
+	syncPath = func(p string) error {
+		syncedBeforeReturn = !returned
+		linesAtSync = len(countLines(t, p))
+		return orig(p)
+	}
+
+	n, err := d.Write(context.Background(), testRecords(4, "s"))
+	returned = true
+	is.NoErr(err)
+	is.Equal(n, 4)
+	is.True(syncedBeforeReturn) // sync did not run before Write returned: no sync, or after
+	is.Equal(linesAtSync, 4)    // the data was written before the sync
+	is.NoErr(d.Teardown(context.Background()))
+}
+
+// TestSyncFailureWritesNothing: when the sync fails nothing is reported as
+// written, so nothing is acknowledged upstream.
+func TestSyncFailureWritesNothing(t *testing.T) {
+	is := is.New(t)
+	d := openFileDestination(t, filepath.Join(t.TempDir(), "out.log"))
+	orig := syncPath
+	t.Cleanup(func() { syncPath = orig })
+	syncPath = func(string) error { return errors.New("disk on fire") }
+
+	n, err := d.Write(context.Background(), testRecords(3, "s"))
+	is.Equal(n, 0)
+	is.Equal(CodeOf(err), CodeSyncFailed)
+	_ = d.Teardown(context.Background())
+}

@@ -35,7 +35,7 @@ reach the input, and found four things this connector must live with (see _Findi
 | Kind | Type | Class | Why this one |
 | --- | --- | --- | --- |
 | input | `file` | R (replay from the start) | Runs with no external system, so the whole ack, kill and restart story is testable in CI. It has no native-equivalent claim: Conduit's own file connector is the better choice for real use. |
-| output | `file` | D, with an opt-in | Same reason. Requires `output.allowUnsyncedWrites: true`, see _Destination_. |
+| output | `file` | D, fsynced | Same reason. The connector fsyncs the file before `Write` returns, see _Destination_. |
 
 That is a deliberately small set. #3547 proposed a starter set of about four inputs and four outputs with no native Conduit
 connector (`azure_service_bus_queue`, `amqp_1`, `nsq` and others). Each of those needs a real-system conformance test and an
@@ -74,7 +74,6 @@ destination:
   type: bento
   settings:
     output.type: file
-    output.allowUnsyncedWrites: "true"
     output.config: |
       path: /data/out/records.log
 ```
@@ -105,7 +104,7 @@ State: a **ledger** of read batches in read order, `{seq, ackFn, n, done[], rema
 - **Teardown and failure.** Every batch still open is handed back with a **non-nil** error (a nack), then the input is
   closed with a `shutdownGrace` deadline. The order is required: `Close` blocks until every ack function it handed out was
   called (the spike measured this). Guard `bento-nack-never-acks`. If `Close` does not return in time the error
-  `bento.source.shutdown_unclean` is returned; the upstream still holds the records.
+  `bento.source.shutdown_unclean` is returned from `Teardown`. The connector cannot exit the process; the SDK passes the `Teardown` error back to Conduit in the Teardown response, so Conduit sees an unclean shutdown. The upstream still holds the records.
 - **Forced settings.** `auto_replay_nacks` is forced to `false`. Bento's default is `true`, which would replay a nack
   inside the process and never reach the upstream.
 - **End of input.** Bento reports the end of an input only after every batch was acknowledged, so a finished file keeps the
@@ -148,10 +147,13 @@ copy messages (it did, for the `file` output), and the first version of this cod
 The fix uses the naive walk, cross-checked (failed count equals Bento's indexed-error count, and each failed message's body is
 the body that was sent). `TestRealOutputFailureWritesNothing` is the regression test.
 
-**The `file` output is admitted with an opt-in.** It appends with `write(2)` and never calls `fsync`. A record reported as
-written survives `kill -9` of Conduit (the bytes are in the kernel) but not a power loss or kernel crash. Under the October
-rules an unsafe path is an explicit, loudly named opt-in: `output.allowUnsyncedWrites: true`, refused with
-`bento.config.opt_in_required` without it. Two more entry rules come from reading the output: the codec is forced to `lines`
+**The `file` output is made durable by the connector.** Bento's output appends with `write(2)` and never calls `fsync`, and
+its handle is not reachable. After the output reports success the manifest entry's `AfterWrite` hook opens the file again,
+`fsync`s it (on Linux `fsync` flushes the inode's dirty pages whatever descriptor asks; Go uses `F_FULLFSYNC` on macOS) and
+`fsync`s the directory, then `Write` returns. Conduit acknowledges upstream only after `Write` returns (invariant 1), so it
+acknowledges only data on stable storage. If the sync fails nothing is reported as written (`bento.destination.sync_failed`,
+n = 0) and the batch is retried. Guard `bento-sync-before-return`; `TestAckOnlyAfterSync`, `TestSyncFailureWritesNothing`.
+This replaced an earlier opt-in (`allowUnsyncedWrites`) for the power-loss window; there is no opt-in now. Two more entry rules come from reading the output: the codec is forced to `lines`
 (`all-bytes` truncates the file on every message, which would keep only the last record), and a torn last line is
 terminated before the next run appends (Bento writes a message and its newline with two calls, so a kill between them leaves
 a line without a newline, and the next run would glue a good record onto it).
@@ -190,11 +192,8 @@ What can happen to the system behind the two admitted components while Conduit i
 | Disk full | n/a | The write fails; `Write` returns an error; nothing is acknowledged. |
 | Permission revoked | Start fails. | `Open` or `Write` fails with a code. |
 | Two writers on one file | n/a | Unsupported; lines can interleave. |
-| Power loss | n/a | **Records the connector reported as written can be lost** (no fsync). This is the reason for the opt-in. |
+| Power loss | n/a | Reported-as-written records are fsynced first; a crash during the sync fails the write and it is retried (duplicates, no loss). |
 
-Unresolved, stated plainly: the power-loss row is a data-loss window on the `file` output, closed only by the operator's
-opt-in. If DeVaris wants the output to fail closed without an opt-in, the entry is removed and the preview ships with no
-output; nothing else in the design depends on it.
 
 ## Alternatives considered
 

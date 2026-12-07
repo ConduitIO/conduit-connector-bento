@@ -19,8 +19,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // Class is the delivery class of an admitted component. A component is
@@ -40,12 +42,6 @@ const (
 	// ClassD is an output that has stored the message, to the level the
 	// entry's Why states, when a write returns successfully.
 	ClassD Class = "D"
-)
-
-// Opt-in names. An entry that needs one is refused unless the connector
-// configuration sets the matching parameter.
-const (
-	optInUnsyncedWrites = "allowUnsyncedWrites"
 )
 
 // fieldCheck validates one top-level field of a component configuration. path
@@ -71,10 +67,11 @@ type entry struct {
 	// values are hashed into the position, so a changed topic, queue or path is
 	// refused instead of silently starting somewhere else.
 	Identity []string
-	// OptIn is the name of the opt-in the entry needs, or "".
-	OptIn string
-	// OptInWhy is the sentence shown when the opt-in is missing.
-	OptInWhy string
+	// AfterWrite runs after the output reported success and before Write
+	// returns. It makes what the output wrote durable. A failure fails the
+	// write: nothing is reported as written, so Conduit does not acknowledge
+	// upstream (invariant 1).
+	AfterWrite func(cfg map[string]any) error
 	// Prepare runs once before the component is built, for outputs whose
 	// previous run can leave state that would corrupt the next write.
 	Prepare func(cfg map[string]any) error
@@ -148,14 +145,13 @@ func fileOutputEntry() *entry {
 			"path":  checkStaticString,
 			"codec": checkStringIn("lines"),
 		},
-		Required: []string{"path"},
-		Forced:   map[string]any{"codec": "lines"},
-		Prepare:  prepareFileOutput,
-		OptIn:    optInUnsyncedWrites,
-		OptInWhy: "the file output writes with write(2) and never calls fsync, so a record the connector reported as " +
-			"written survives a kill -9 of Conduit but not a power loss or kernel crash",
-		Why: "Bento file output (internal/impl/io/output_file.go) appends one line per message and returns after the " +
-			"write. codec lines only: all-bytes truncates the file on every message. Test: TestFileOutputWritesBeforeReturn.",
+		Required:   []string{"path"},
+		Forced:     map[string]any{"codec": "lines"},
+		Prepare:    prepareFileOutput,
+		AfterWrite: syncFileOutput,
+		Why: "Bento file output (internal/impl/io/output_file.go) appends one line per message with write(2) and returns; " +
+			"the connector then fsyncs the file (AfterWrite) before Write returns. codec lines only: all-bytes truncates the file " +
+			"on every message. Test: TestFileOutputWritesBeforeReturn, TestAckOnlyAfterSync.",
 	}
 }
 
@@ -323,4 +319,42 @@ func prepareFileOutput(cfg map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// syncPath is the durability call for outputs written to a local path. A
+// variable so tests can observe and fail it.
+var syncPath = func(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("open for sync: %w", err)
+	}
+	// fsync flushes the inode's dirty pages whichever descriptor asks, so a
+	// second descriptor covers what Bento's own handle wrote.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("fsync: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close: %w", err)
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("open directory for sync: %w", err)
+	}
+	defer dir.Close()
+	// A newly created file is durable only once its directory entry is; some
+	// platforms refuse to fsync a directory, which is not a durability failure.
+	if err := dir.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return fmt.Errorf("fsync directory: %w", err)
+	}
+	return nil
+}
+
+// syncFileOutput makes the file output's data durable before Write returns.
+// Invariant 1: Conduit acknowledges upstream only after Write returns, so what
+// it acknowledges is on stable storage.
+// guard: bento-sync-before-return tests=TestAckOnlyAfterSync|TestSyncFailureWritesNothing
+func syncFileOutput(cfg map[string]any) error {
+	path, _ := cfg["path"].(string)
+	return syncPath(filepath.Clean(path))
 }

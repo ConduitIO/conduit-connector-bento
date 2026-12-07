@@ -77,23 +77,21 @@ func TestAdmitOutput(t *testing.T) {
 		name string
 		typ  string
 		cfg  string
-		opt  optIns
 		code string
 	}{
-		{"file ok", "file", "path: /tmp/out.log", optIns{allowUnsyncedWrites: true}, ""},
-		{"file without opt-in", "file", "path: /tmp/out.log", optIns{}, CodeOptInRequired},
-		{"file all-bytes truncates", "file", "path: /tmp/o\ncodec: all-bytes", optIns{allowUnsyncedWrites: true}, CodeRequireViolated},
-		{"file interpolated path", "file", "path: /tmp/${! json(\"id\") }.log", optIns{allowUnsyncedWrites: true}, CodeBloblangUnsupported},
-		{"file missing path", "file", "", optIns{allowUnsyncedWrites: true}, CodeConfigInvalid},
-		{"drop refused", "drop", "", optIns{}, CodeOutputClassRefused},
-		{"stdout refused", "stdout", "", optIns{}, CodeOutputClassRefused},
-		{"inproc refused", "inproc", "x", optIns{}, CodeOutputClassRefused},
-		{"unknown", "no_such_output", "", optIns{}, CodeOutputNotAdmitted},
+		{"file ok", "file", "path: /tmp/out.log", ""},
+		{"file all-bytes truncates", "file", "path: /tmp/o\ncodec: all-bytes", CodeRequireViolated},
+		{"file interpolated path", "file", "path: /tmp/${! json(\"id\") }.log", CodeBloblangUnsupported},
+		{"file missing path", "file", "", CodeConfigInvalid},
+		{"drop refused", "drop", "", CodeOutputClassRefused},
+		{"stdout refused", "stdout", "", CodeOutputClassRefused},
+		{"inproc refused", "inproc", "x", CodeOutputClassRefused},
+		{"unknown", "no_such_output", "", CodeOutputNotAdmitted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			is := is.New(t)
-			_, err := prod.admitOutput(tt.typ, tt.cfg, tt.opt)
+			_, err := prod.admitOutput(tt.typ, tt.cfg)
 			is.Equal(CodeOf(err), tt.code)
 		})
 	}

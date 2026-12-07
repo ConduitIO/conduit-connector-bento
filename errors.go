@@ -35,9 +35,6 @@ const (
 	// CodeOutputClassRefused: the output type is known and refused because a
 	// successful return does not mean the data was written.
 	CodeOutputClassRefused = "bento.output.class_refused"
-	// CodeOptInRequired: the component is admitted only with a named opt-in
-	// that the configuration does not carry.
-	CodeOptInRequired = "bento.config.opt_in_required"
 	// CodeBloblangUnsupported: the component configuration contains Bloblang,
 	// an interpolation, a processor list or a batch policy.
 	CodeBloblangUnsupported = "bento.config.bloblang_unsupported"
@@ -75,6 +72,9 @@ const (
 	CodeWriteFailed = "bento.destination.write_failed"
 	// CodeWriteTimeout: the output did not report a result in writeTimeout.
 	CodeWriteTimeout = "bento.destination.write_timeout"
+	// CodeSyncFailed: the output wrote the records but they could not be made
+	// durable (fsync failed). Nothing is reported as written.
+	CodeSyncFailed = "bento.destination.sync_failed"
 	// CodeDestinationClose: the Bento output did not close in the grace
 	// period.
 	CodeDestinationClose = "bento.destination.shutdown_unclean"

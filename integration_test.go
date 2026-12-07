@@ -126,7 +126,7 @@ func openFileDestination(t *testing.T, path string) *Destination {
 	t.Helper()
 	is := is.New(t)
 	d := &Destination{newWriter: buildOutput}
-	d.config.Output = OutputConfig{Type: "file", Config: "path: " + path, AllowUnsyncedWrites: true}
+	d.config.Output = OutputConfig{Type: "file", Config: "path: " + path}
 	d.config.WriteTimeout, d.config.ShutdownGrace = 10*time.Second, 5*time.Second
 	is.NoErr(d.config.validate(admissions))
 	is.NoErr(d.Open(context.Background()))
@@ -196,7 +196,7 @@ func TestFileOutputAppendsAcrossWrites(t *testing.T) {
 func TestFileOutputOpenFailureIsReported(t *testing.T) {
 	is := is.New(t)
 	d := &Destination{newWriter: buildOutput}
-	d.config.Output = OutputConfig{Type: "file", Config: "path: " + t.TempDir(), AllowUnsyncedWrites: true} // a directory
+	d.config.Output = OutputConfig{Type: "file", Config: "path: " + t.TempDir()} // a directory
 	d.config.WriteTimeout, d.config.ShutdownGrace = time.Second, time.Second
 	is.NoErr(d.config.validate(admissions))
 	is.Equal(CodeOf(d.Open(context.Background())), CodeDestinationStart)
@@ -248,11 +248,8 @@ func TestConfigureRefusals(t *testing.T) {
 		}, CodeBloblangUnsupported},
 		{"source missing type", func() error { return src(config.Config{}) }, "required"},
 		{"destination ok", func() error {
-			return dst(config.Config{"output.type": "file", "output.config": "path: /tmp/o", "output.allowUnsyncedWrites": "true"})
-		}, ""},
-		{"destination no opt-in", func() error {
 			return dst(config.Config{"output.type": "file", "output.config": "path: /tmp/o"})
-		}, CodeOptInRequired},
+		}, ""},
 		{"destination stdout", func() error { return dst(config.Config{"output.type": "stdout"}) }, CodeOutputClassRefused},
 	}
 	for _, tt := range tests {

@@ -96,6 +96,14 @@ func (d *Destination) Write(ctx context.Context, recs []opencdc.Record) (int, er
 	// Invariant 1: this call returns only after the output reported a result.
 	err := d.writer.WriteBatch(wctx, msgs)
 	if err == nil {
+		if after := d.config.admitted.entry.AfterWrite; after != nil {
+			if serr := after(d.config.admitted.cfg); serr != nil {
+				return 0, &Error{
+					Code: CodeSyncFailed, Path: kindOutput, Msg: "the output wrote the records but they could not be made durable",
+					Fix: "nothing is reported as written; the pipeline retries after the cause (disk, permissions) is fixed", Err: serr,
+				}
+			}
+		}
 		return len(recs), nil
 	}
 	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {

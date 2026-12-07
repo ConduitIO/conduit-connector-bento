@@ -83,11 +83,6 @@ type OutputConfig struct {
 	// Config is the output's own configuration as a YAML mapping, see
 	// input.config. Values are static.
 	Config string `json:"config"`
-	// AllowUnsyncedWrites is the opt-in for outputs whose successful return
-	// means the data reached the operating system, not stable storage (the
-	// `file` output). With it a record reported as written survives a kill -9
-	// of Conduit but can be lost on power loss or a kernel crash.
-	AllowUnsyncedWrites bool `json:"allowUnsyncedWrites"`
 }
 
 // DestinationConfig is the configuration of the destination.
@@ -112,7 +107,7 @@ func (c *DestinationConfig) Validate(context.Context) error {
 }
 
 func (c *DestinationConfig) validate(m *manifest) error {
-	a, err := m.admitOutput(c.Output.Type, c.Output.Config, optIns{allowUnsyncedWrites: c.Output.AllowUnsyncedWrites})
+	a, err := m.admitOutput(c.Output.Type, c.Output.Config)
 	if err != nil {
 		return err
 	}

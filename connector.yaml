@@ -12,7 +12,7 @@ specification:
     acknowledged upstream only after Conduit has acknowledged them.
 
     Admitted in this preview: input `file` (replays from the start on every
-    restart) and output `file` (requires `output.allowUnsyncedWrites`). Config
+    restart) and output `file` (fsynced before it reports a write). Config
     values are static: Bloblang, interpolation, processors and Bento batching
     are refused.
   version: v0.0.1
@@ -139,15 +139,6 @@ specification:
         validations:
           - type: required
             value: ""
-      - name: output.allowUnsyncedWrites
-        description: |-
-          AllowUnsyncedWrites is the opt-in for outputs whose successful return
-          means the data reached the operating system, not stable storage (the
-          `file` output). With it a record reported as written survives a kill -9
-          of Conduit but can be lost on power loss or a kernel crash.
-        type: bool
-        default: ""
-        validations: []
       - name: output.config
         description: |-
           Config is the output's own configuration as a YAML mapping, see
