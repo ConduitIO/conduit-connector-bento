@@ -252,6 +252,10 @@ duplicates are possible, loss is not.
   the directory-queue test input: 0 to 1 acknowledged records of 30 came back after a kill right after 12 acks (the test
   bounds it at 3, `TestKill9RightAfterAck`). With the ack settled first, acknowledged records come back zero times and the
   one record that was written but not acknowledged comes back once (`TestKill9AtLeastOnce`).
+- **Failed writes.** Bento's file output can leave a partial line when a write fails. After any write or sync error the
+  destination refuses every later `Write` (`bento.destination.output_unusable`, nothing written) until it is opened again,
+  which ends the torn line. It also writes one message per call and stops at the first failure, so nothing is written behind
+  a torn line. A failed write reports 0 written; records written before the failure are sent again (duplicates).
 - **Destination.** A batch error that names failed records reports the longest prefix with no failure as written; a failure
   the connector cannot attribute reports zero. Records after the first failure are written again after the retry
   (duplicates). `writeTimeout` (default 60s) stops a write that gets no answer.
@@ -333,7 +337,12 @@ The script exits non-zero when any module has no recognised license or any linke
 The Conduit acceptance suite **v2, revision 2.1.0** (SDK v0.18.2, including DST-12, the write-count contract) runs for both
 sides in `TestAcceptanceV2`, with the in-memory test components (a broker with class A semantics and an output with a
 poison record). The test components are registered in the test binary only; the shipped connector cannot run them. The
-suite acknowledges only after it has read 10,000 records, so the driver sets `maxPending: 20000`; the default (1024) is a
+A second run, `TestAcceptanceV2FileOutput`, runs the
+destination cases against the shipped `file` output itself (16 cases passed, among them DST-01..04 and DST-08..11; SRC cases
+skipped by the driver, so the suite reports `passed: false` for that run by design). DST-12 is skipped there: the `file`
+output refuses no record, so there is no poison record to give it; the same contract is tested against the real output with
+forced write failures (`TestTornWriteFailsClosed`, `TestFailureMidBatchStopsAtTheFirstMessage`,
+`TestRealOutputFailureWritesNothing`). The suite acknowledges only after it has read 10,000 records, so the driver sets `maxPending: 20000`; the default (1024) is a
 runtime bound for pipelines, which acknowledge as they write. See the pull request for the run's results.
 
 Other tests: the real Bento `file` input and output through the connector, SIGKILL tests that show at-least-once delivery

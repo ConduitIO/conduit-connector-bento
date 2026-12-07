@@ -153,7 +153,20 @@ its handle is not reachable. After the output reports success the manifest entry
 `fsync`s the directory, then `Write` returns. Conduit acknowledges upstream only after `Write` returns (invariant 1), so it
 acknowledges only data on stable storage. If the sync fails nothing is reported as written (`bento.destination.sync_failed`,
 n = 0) and the batch is retried. Guard `bento-sync-before-return`; `TestAckOnlyAfterSync`, `TestSyncFailureWritesNothing`.
-This replaced an earlier opt-in (`allowUnsyncedWrites`) for the power-loss window; there is no opt-in now. Two more entry rules come from reading the output: the codec is forced to `lines`
+This replaced an earlier opt-in (`allowUnsyncedWrites`) for the power-loss window; there is no opt-in now. **A failed write fails the destination closed.** Bento's file output writes a message and its newline with two calls, and its
+batch wrapper keeps writing after a failure, so a failed newline leaves a torn line and a later message would be glued onto
+it and acknowledged (found in review at cfeff8af). For an output marked `TornWrites` the destination (a) writes one message
+per call and stops at the first failure, (b) reports 0 written (the messages before the failure are sent again after a
+restart: duplicates), (c) refuses every later `Write` with `bento.destination.output_unusable` (n = 0) until it is opened
+again, and `Open` runs `Prepare`, which ends the torn tail. A pipeline whose DLQ tolerates nacks therefore never writes behind
+a torn line. Tests: `TestTornWriteFailsClosed` (the review's `RLIMIT_FSIZE` case: body fits, newline fails, then later
+writes in the same batch and in later batches), `TestFailureMidBatchStopsAtTheFirstMessage`.
+
+**Directories.** Bento would create missing parent directories without syncing them. `Prepare` creates them itself and fsyncs
+each new directory, deepest first, then the first directory that already existed (guard `bento-sync-dir-chain`,
+`TestNewDirectoriesAreSynced`).
+
+Two more entry rules come from reading the output: the codec is forced to `lines`
 (`all-bytes` truncates the file on every message, which would keep only the last record), and a torn last line is
 terminated before the next run appends (Bento writes a message and its newline with two calls, so a kill between them leaves
 a line without a newline, and the next run would glue a good record onto it).
@@ -194,6 +207,12 @@ What can happen to the system behind the two admitted components while Conduit i
 | Two writers on one file | n/a | Unsupported; lines can interleave. |
 | Power loss | n/a | Reported-as-written records are fsynced first; a crash during the sync fails the write and it is retried (duplicates, no loss). |
 
+
+## Errors and paths
+
+Error text from Bento or the operating system has quoted spans and absolute paths removed (`bento.destination.write_failed ...:
+write [path removed]: file too large`), because a configured path can name a tenant. The connector's own messages name the
+configuration path (`output.config.path`), not its value.
 
 ## Alternatives considered
 

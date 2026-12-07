@@ -75,6 +75,10 @@ const (
 	// CodeSyncFailed: the output wrote the records but they could not be made
 	// durable (fsync failed). Nothing is reported as written.
 	CodeSyncFailed = "bento.destination.sync_failed"
+	// CodeOutputUnusable: an earlier write failed and may have left a partial
+	// message in the output; the destination refuses every write until it is
+	// opened again (which repairs the tail).
+	CodeOutputUnusable = "bento.destination.output_unusable"
 	// CodeDestinationClose: the Bento output did not close in the grace
 	// period.
 	CodeDestinationClose = "bento.destination.shutdown_unclean"
@@ -123,8 +127,13 @@ var quotedValue = regexp.MustCompile("`[^`]*`|\"[^\"]*\"")
 // component configuration can hold credentials. Field names, which Bento puts in
 // single quotes, stay.
 func scrub(s string) string {
-	return quotedValue.ReplaceAllString(s, "[value removed]")
+	s = quotedValue.ReplaceAllString(s, "[value removed]")
+	return absPath.ReplaceAllString(s, "$1[path removed]")
 }
+
+// absPath matches absolute file paths in OS error text ("write /data/out.log:
+// file too large"). A configured path can carry a user or tenant name.
+var absPath = regexp.MustCompile(`(^|[\s(:])/[^\s:;)]+`)
 
 // Unwrap returns the cause.
 func (e *Error) Unwrap() error { return e.Err }

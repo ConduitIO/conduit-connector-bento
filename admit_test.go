@@ -15,6 +15,7 @@
 package bento
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -223,13 +224,11 @@ func TestNoStreamMode(t *testing.T) {
 }
 
 // TestBentoErrorTextIsScrubbed: Bento's own error for a bad value quotes the
-// value; the connector's error must not repeat it.
+// value; the connector's error must not repeat it. (Scanner values are type
+// checked by the connector now, so the text is fed in directly.)
 func TestBentoErrorTextIsScrubbed(t *testing.T) {
 	is := is.New(t)
-	a, err := productionManifest().admitInput("file", "paths: [a]\nscanner:\n  lines:\n    max_buffer_size: s3cr3tvalue")
-	is.NoErr(err)
-	_, err = buildInput(a)
-	is.Equal(CodeOf(err), CodeSourceStart)
-	is.True(!strings.Contains(err.Error(), "s3cr3t"))
-	is.True(strings.Contains(err.Error(), "max_buffer_size")) // the field name stays
+	e := &Error{Code: CodeSourceStart, Msg: "x", Err: errors.New("field 'max_buffer_size': yaml: unmarshal errors:\n line 9: cannot unmarshal !!str `s3cr3tvalue` into int")}
+	is.True(!strings.Contains(e.Error(), "s3cr3t"))
+	is.True(strings.Contains(e.Error(), "max_buffer_size")) // the field name stays
 }

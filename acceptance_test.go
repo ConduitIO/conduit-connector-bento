@@ -16,6 +16,8 @@ package bento
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -139,6 +141,97 @@ func TestAcceptanceV2(t *testing.T) {
 					goleak.IgnoreAnyFunction("github.com/Jeffail/shutdown.(*Signaller).SoftStopCtx.func1"),
 				},
 				Capabilities: sdk.AcceptanceCapabilities{
+					Destination: sdk.DestinationCapabilities{Idempotence: sdk.IdempotenceNo},
+				},
+			},
+		},
+	})
+}
+
+// fileOutputDriver runs the destination cases of the suite against the shipped
+// `file` output (Bento's own output plus the connector's fsync and torn-write
+// handling), not a test double. The source cases are skipped: the shipped `file`
+// input replays from the start (class R), which SRC-03 and SRC-07 correctly
+// reject; those cases run against the class A test input in TestAcceptanceV2.
+//
+// DST-12 needs a record the destination refuses every time. The `file` output
+// refuses nothing it is given, so the driver has no poison record and DST-12 is
+// skipped here; its contract (n reports only what is durably written, 0 after a
+// failure, nothing written after a failure) is covered against the shipped
+// output by TestTornWriteFailsClosed, TestFailureMidBatchStopsAtTheFirstMessage
+// and TestRealOutputFailureWritesNothing, which force real write failures.
+type fileOutputDriver struct {
+	sdk.ConfigurableAcceptanceTestDriver
+	dir string
+}
+
+func (d *fileOutputDriver) path(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(d.dir, strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())+".log")
+}
+
+func (d *fileOutputDriver) SourceConfig(t *testing.T) config.Config {
+	t.Helper()
+	return config.Config{"input.type": "file", "input.config": "paths: [" + d.path(t) + "]"}
+}
+
+func (d *fileOutputDriver) DestinationConfig(t *testing.T) config.Config {
+	t.Helper()
+	return config.Config{"output.type": "file", "output.config": "path: " + d.path(t)}
+}
+
+func (d *fileOutputDriver) BeforeTest(t *testing.T) {
+	t.Helper()
+	if strings.Contains(t.Name(), "/SRC-") {
+		t.Skip("source cases run against the class A test input; the file input replays from the start")
+	}
+	_ = os.Remove(d.path(t))
+}
+
+func (d *fileOutputDriver) AfterTest(t *testing.T) { t.Helper() }
+
+func (d *fileOutputDriver) ReadFromDestination(t *testing.T, _ []opencdc.Record) []opencdc.Record {
+	t.Helper()
+	return d.ReadAllFromDestination(t)
+}
+
+func (d *fileOutputDriver) ReadAllFromDestination(t *testing.T) []opencdc.Record {
+	t.Helper()
+	b, err := os.ReadFile(d.path(t))
+	if err != nil {
+		return nil
+	}
+	var out []opencdc.Record
+	for i, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		out = append(out, opencdc.Record{
+			Position:  opencdc.Position(fmt.Sprintf("read-%d", i)),
+			Operation: opencdc.OperationCreate,
+			Payload:   opencdc.Change{After: opencdc.RawData(line)},
+		})
+	}
+	return out
+}
+
+func TestAcceptanceV2FileOutput(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the acceptance suite takes minutes; run without -short")
+	}
+	sdk.AcceptanceTestV2(t, &fileOutputDriver{
+		dir: t.TempDir(),
+		ConfigurableAcceptanceTestDriver: sdk.ConfigurableAcceptanceTestDriver{
+			Config: sdk.ConfigurableAcceptanceTestDriverConfig{
+				Connector:         Connector,
+				SourceConfig:      config.Config{"input.type": "file", "input.config": "paths: [/nonexistent]"},
+				DestinationConfig: config.Config{"output.type": "file", "output.config": "path: /nonexistent/x"},
+				GoleakOptions: []goleak.Option{
+					goleak.IgnoreAnyFunction("github.com/Jeffail/shutdown.(*Signaller).HardStopCtx.func1"),
+					goleak.IgnoreAnyFunction("github.com/Jeffail/shutdown.(*Signaller).SoftStopCtx.func1"),
+				},
+				Capabilities: sdk.AcceptanceCapabilities{
+					// The file output appends: replayed records are stored twice.
 					Destination: sdk.DestinationCapabilities{Idempotence: sdk.IdempotenceNo},
 				},
 			},

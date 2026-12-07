@@ -190,6 +190,8 @@ func TestRealOutputFailureWritesNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sub", "out.log")
 	d := openFileDestination(t, path) // "sub" does not exist yet
+	// Open created "sub"; replace it with a regular file.
+	is.NoErr(os.Remove(filepath.Join(dir, "sub")))
 	is.NoErr(os.WriteFile(filepath.Join(dir, "sub"), []byte("a file, not a directory"), 0o600))
 
 	n, err := d.Write(context.Background(), testRecords(2, "x"))

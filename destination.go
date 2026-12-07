@@ -40,6 +40,8 @@ type Destination struct {
 	// newWriter builds the Bento output. A field so tests can stand in a fake.
 	newWriter func(*admitted) (outputWriter, error)
 	writer    outputWriter
+	// broken is the failure that made the output unusable (TornWrites outputs).
+	broken error
 }
 
 // NewDestination returns the destination wrapped in the default middleware.
@@ -66,6 +68,7 @@ func (d *Destination) Open(context.Context) error {
 		return err
 	}
 	d.writer = w
+	d.broken = nil
 	return nil
 }
 
@@ -82,6 +85,13 @@ func (d *Destination) Write(ctx context.Context, recs []opencdc.Record) (int, er
 	if len(recs) == 0 {
 		return 0, nil
 	}
+	entry := d.config.admitted.entry
+	if d.broken != nil {
+		return 0, &Error{
+			Code: CodeOutputUnusable, Path: kindOutput, Msg: "an earlier write failed and may have left a partial message in the output",
+			Fix: "restart the connector: opening it again repairs the tail; nothing is reported as written until then", Err: d.broken,
+		}
+	}
 	msgs := make(service.MessageBatch, len(recs))
 	for i := range recs {
 		msg := service.NewMessage(recs[i].Bytes())
@@ -94,17 +104,12 @@ func (d *Destination) Write(ctx context.Context, recs []opencdc.Record) (int, er
 	wctx, cancel := context.WithTimeout(ctx, d.config.WriteTimeout)
 	defer cancel()
 	// Invariant 1: this call returns only after the output reported a result.
-	err := d.writer.WriteBatch(wctx, msgs)
+	err := d.writeMessages(wctx, entry, msgs)
+	if err != nil && entry.TornWrites {
+		d.broken = err
+	}
 	if err == nil {
-		if after := d.config.admitted.entry.AfterWrite; after != nil {
-			if serr := after(d.config.admitted.cfg); serr != nil {
-				return 0, &Error{
-					Code: CodeSyncFailed, Path: kindOutput, Msg: "the output wrote the records but they could not be made durable",
-					Fix: "nothing is reported as written; the pipeline retries after the cause (disk, permissions) is fixed", Err: serr,
-				}
-			}
-		}
-		return len(recs), nil
+		return d.makeDurable(len(recs), entry)
 	}
 	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 		return 0, &Error{
@@ -114,7 +119,7 @@ func (d *Destination) Write(ctx context.Context, recs []opencdc.Record) (int, er
 	}
 
 	var be *service.BatchError
-	if errors.As(err, &be) {
+	if !entry.TornWrites && errors.As(err, &be) {
 		if prefix, ok := failedPrefix(be, msgs); ok && prefix > 0 {
 			return prefix, &Error{
 				Code: CodePartialWrite, Path: kindOutput,
@@ -124,6 +129,39 @@ func (d *Destination) Write(ctx context.Context, recs []opencdc.Record) (int, er
 		}
 	}
 	return 0, &Error{Code: CodeWriteFailed, Path: kindOutput, Msg: "the output failed the write", Fix: "the records are retried by the pipeline; fix the cause shown", Err: err}
+}
+
+// makeDurable runs the entry's AfterWrite hook (fsync) and reports n records
+// written only if it succeeds.
+func (d *Destination) makeDurable(n int, e *entry) (int, error) {
+	if e.AfterWrite == nil {
+		return n, nil
+	}
+	if serr := e.AfterWrite(d.config.admitted.cfg); serr != nil {
+		if e.TornWrites {
+			d.broken = serr
+		}
+		return 0, &Error{
+			Code: CodeSyncFailed, Path: kindOutput, Msg: "the output wrote the records but they could not be made durable",
+			Fix: "nothing is reported as written; the pipeline retries after the cause (disk, permissions) is fixed", Err: serr,
+		}
+	}
+	return n, nil
+}
+
+// writeMessages sends the batch to the output. An output with TornWrites gets one
+// message per call and no message after the first failure: Bento's batch wrapper
+// keeps writing after a failure, which would put later messages behind a torn one.
+func (d *Destination) writeMessages(ctx context.Context, e *entry, msgs service.MessageBatch) error {
+	if !e.TornWrites {
+		return d.writer.WriteBatch(ctx, msgs) //nolint:wrapcheck // classified by the caller
+	}
+	for i := range msgs {
+		if err := d.writer.WriteBatch(ctx, msgs[i:i+1]); err != nil {
+			return err //nolint:wrapcheck // classified by the caller
+		}
+	}
+	return nil
 }
 
 // failedPrefix reads a batch error and returns the length of the longest prefix

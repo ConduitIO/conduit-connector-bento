@@ -3,3 +3,4 @@ bento-direct-mode
 bento-identity-change-refused
 bento-nack-never-acks
 bento-sync-before-return
+bento-sync-dir-chain

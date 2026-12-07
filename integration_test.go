@@ -265,3 +265,66 @@ func TestConfigureRefusals(t *testing.T) {
 		})
 	}
 }
+
+// TestNewDirectoriesAreSynced: the directories the connector creates for the
+// output path are fsynced from the deepest up, and so is the first directory
+// that already existed, so a power loss cannot drop the entry of a new
+// directory and the acknowledged records inside it.
+func TestNewDirectoriesAreSynced(t *testing.T) {
+	is := is.New(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "new", "sub", "out.log")
+
+	var synced []string
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	syncDir = func(dir string) error {
+		synced = append(synced, dir)
+		return orig(dir)
+	}
+	d := openFileDestination(t, path)
+	is.Equal(synced, []string{filepath.Join(root, "new", "sub"), filepath.Join(root, "new"), root})
+
+	synced = nil
+	_, err := d.Write(context.Background(), testRecords(1, "x"))
+	is.NoErr(err)
+	is.Equal(synced, []string{filepath.Join(root, "new", "sub")}) // the file's directory, as before
+	is.NoErr(d.Teardown(context.Background()))
+}
+
+// TestScannerFieldsAreAllowListed: scanner sub-fields are checked when the
+// connector is configured, not when Bento builds the input.
+func TestScannerFieldsAreAllowListed(t *testing.T) {
+	m := productionManifest()
+	tests := []struct {
+		cfg  string
+		code string
+	}{
+		{"paths: [a]\nscanner: {lines: {custom_delimiter: ';', max_buffer_size: 100, omit_empty: true}}", ""},
+		{"paths: [a]\nscanner: {to_the_end: {}}", ""},
+		{"paths: [a]\nscanner: {json_documents: {x: 1}}", CodeFieldNotAdmitted},
+		{"paths: [a]\nscanner: {lines: {max_buffer_size: big}}", CodeConfigInvalid},
+		{"paths: [a]\nscanner: {lines: {nope: 1}}", CodeFieldNotAdmitted},
+		{"paths: [a]\nscanner: {lines: [1]}", CodeConfigInvalid},
+	}
+	for _, tt := range tests {
+		_, err := m.admitInput("file", tt.cfg)
+		if got := CodeOf(err); got != tt.code {
+			t.Errorf("%q: code %q, want %q (%v)", tt.cfg, got, tt.code, err)
+		}
+	}
+}
+
+// TestOSErrorsCarryNoPath: a configured path can name a user or tenant; the text
+// of errors from the operating system does not repeat it.
+func TestOSErrorsCarryNoPath(t *testing.T) {
+	is := is.New(t)
+	dir := filepath.Join(t.TempDir(), "tenant-acme")
+	is.NoErr(os.Mkdir(dir, 0o700))
+	err := prepareFileOutput(map[string]any{"path": dir}) // a directory, not a file
+	is.True(err != nil)
+	is.True(!strings.Contains(err.Error(), "tenant-acme"))
+	e := &Error{Code: CodeWriteFailed, Msg: "x", Err: errors.New("write /var/data/tenant-acme/out.log: file too large")}
+	is.True(!strings.Contains(e.Error(), "tenant-acme"))
+	is.True(strings.Contains(e.Error(), "file too large"))
+}

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -72,6 +73,13 @@ type entry struct {
 	// write: nothing is reported as written, so Conduit does not acknowledge
 	// upstream (invariant 1).
 	AfterWrite func(cfg map[string]any) error
+	// TornWrites marks an output whose failed write can leave part of a message
+	// behind (the file output writes a message and its newline with two calls).
+	// For such an output the destination writes one message per call, stops at
+	// the first failure, reports 0 written, and refuses every later Write until
+	// it is opened again, because a later write would be glued onto the torn
+	// tail and then acknowledged (invariants 1 and 6).
+	TornWrites bool
 	// Prepare runs once before the component is built, for outputs whose
 	// previous run can leave state that would corrupt the next write.
 	Prepare func(cfg map[string]any) error
@@ -148,6 +156,7 @@ func fileOutputEntry() *entry {
 		Required:   []string{"path"},
 		Forced:     map[string]any{"codec": "lines"},
 		Prepare:    prepareFileOutput,
+		TornWrites: true,
 		AfterWrite: syncFileOutput,
 		Why: "Bento file output (internal/impl/io/output_file.go) appends one line per message with write(2) and returns; " +
 			"the connector then fsyncs the file (AfterWrite) before Write returns. codec lines only: all-bytes truncates the file " +
@@ -268,10 +277,10 @@ func checkBoolFalse(path string, v any) *Error {
 	return nil
 }
 
-// admittedScanners are the Bento scanners the file input may use. They carry no
-// Bloblang and no processors.
-var admittedScanners = map[string]struct{}{
-	"lines":          {},
+// admittedScanners are the Bento scanners the file input may use, with the
+// fields each accepts. They carry no Bloblang and no processors.
+var admittedScanners = map[string]map[string]fieldCheck{
+	"lines":          {"custom_delimiter": checkStaticString, "max_buffer_size": checkInt, "omit_empty": checkBool},
 	"to_the_end":     {},
 	"json_documents": {},
 }
@@ -282,27 +291,122 @@ func checkScanner(path string, v any) *Error {
 		return newErr(CodeConfigInvalid, path, "set exactly one scanner, for example scanner: {lines: {}}",
 			"expected an object with exactly one scanner")
 	}
-	for name := range m {
-		if _, ok := admittedScanners[name]; !ok {
+	for name, sub := range m {
+		fields, ok := admittedScanners[name]
+		if !ok {
 			return newErr(CodeFieldNotAdmitted, path+"."+name,
 				"use one of: json_documents, lines, to_the_end", "scanner %q is not admitted", name)
+		}
+		opts, ok := sub.(map[string]any)
+		if sub != nil && !ok {
+			return newErr(CodeConfigInvalid, path+"."+name, "set it to an object, for example {}", "expected an object")
+		}
+		for k, val := range opts {
+			check, listed := fields[k]
+			if !listed {
+				return newErr(CodeFieldNotAdmitted, path+"."+name+"."+k, "remove it", "field %q is not admitted for scanner %q", k, name)
+			}
+			if err := check(path+"."+name+"."+k, val); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// prepareFileOutput ends an unterminated last line. The Bento file output writes
-// a message and its newline with two write calls, so a kill between them leaves
-// a torn line; the next run would append onto it and corrupt a good record
-// (invariant 6). Terminating the torn line keeps it a bad line of its own.
+func checkInt(path string, v any) *Error {
+	if _, ok := v.(int); !ok {
+		return newErr(CodeConfigInvalid, path, "set it to an integer", "expected an integer")
+	}
+	return nil
+}
+
+func checkBool(path string, v any) *Error {
+	if _, ok := v.(bool); !ok {
+		return newErr(CodeConfigInvalid, path, "set it to true or false", "expected a boolean")
+	}
+	return nil
+}
+
+// syncDir fsyncs a directory. A variable so tests can see which directories
+// are synced. Some platforms refuse to fsync a directory; that is not a
+// durability failure.
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open directory for sync: %w", osCause(err))
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return fmt.Errorf("fsync directory: %w", osCause(err))
+	}
+	return nil
+}
+
+// osCause drops the path from an operating system error, so the message does not
+// carry a configured path.
+func osCause(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// ensureParentDirs creates the missing directories above the output file and
+// fsyncs each one it created, deepest first, and then the first directory that
+// already existed, which holds the entry of the topmost new one. Bento would
+// create them itself without syncing, and a power loss could then drop a
+// directory entry and with it every acknowledged record (invariant 1).
+func ensureParentDirs(dir string) error {
+	var missing []string
+	existing := dir
+	for {
+		if _, err := os.Stat(existing); err == nil {
+			break
+		}
+		missing = append(missing, existing)
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			break
+		}
+		existing = parent
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return newErr(CodeDestinationStart, "output.config.path", "check the directory's permissions", "cannot create the output directory: %v", osCause(err))
+	}
+	// guard: bento-sync-dir-chain tests=TestNewDirectoriesAreSynced
+	for _, d := range missing {
+		if err := syncDir(d); err != nil {
+			return newErr(CodeDestinationStart, "output.config.path", "check the disk", "cannot sync the output directory: %v", err)
+		}
+	}
+	if err := syncDir(existing); err != nil {
+		return newErr(CodeDestinationStart, "output.config.path", "check the disk", "cannot sync the output directory: %v", err)
+	}
+	return nil
+}
+
+// prepareFileOutput makes the output directory chain durable, then ends an
+// unterminated last line. The Bento file output writes a message and its newline
+// with two write calls, so a kill (or a failed second write) leaves a torn
+// line; the next run would append onto it and corrupt a good record (invariant
+// 6). Terminating the torn line keeps it a bad line of its own.
 func prepareFileOutput(cfg map[string]any) error {
 	path, _ := cfg["path"].(string)
+	path = filepath.Clean(path)
+	if err := ensureParentDirs(filepath.Dir(path)); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return newErr(CodeDestinationStart, "output.config.path", "check the file's permissions", "cannot open the output file: %v", err)
+		return newErr(CodeDestinationStart, "output.config.path", "check the file's permissions", "cannot open the output file: %v", osCause(err))
 	}
 	defer f.Close()
 	st, err := f.Stat()
@@ -311,11 +415,14 @@ func prepareFileOutput(cfg map[string]any) error {
 	}
 	last := make([]byte, 1)
 	if _, err := f.ReadAt(last, st.Size()-1); err != nil && !errors.Is(err, io.EOF) {
-		return newErr(CodeDestinationStart, "output.config.path", "check the file", "cannot read the output file: %v", err)
+		return newErr(CodeDestinationStart, "output.config.path", "check the file", "cannot read the output file: %v", osCause(err))
 	}
 	if last[0] != '\n' {
 		if _, err := f.Write([]byte{'\n'}); err != nil {
-			return newErr(CodeDestinationStart, "output.config.path", "check the file's permissions", "cannot terminate a torn last line: %v", err)
+			return newErr(CodeDestinationStart, "output.config.path", "check the file's permissions", "cannot terminate a torn last line: %v", osCause(err))
+		}
+		if err := f.Sync(); err != nil {
+			return newErr(CodeDestinationStart, "output.config.path", "check the disk", "cannot sync the mended file: %v", osCause(err))
 		}
 	}
 	return nil
@@ -326,28 +433,18 @@ func prepareFileOutput(cfg map[string]any) error {
 var syncPath = func(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
-		return fmt.Errorf("open for sync: %w", err)
+		return fmt.Errorf("open for sync: %w", osCause(err))
 	}
 	// fsync flushes the inode's dirty pages whichever descriptor asks, so a
 	// second descriptor covers what Bento's own handle wrote.
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("fsync: %w", err)
+		return fmt.Errorf("fsync: %w", osCause(err))
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close: %w", err)
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return fmt.Errorf("open directory for sync: %w", err)
-	}
-	defer dir.Close()
-	// A newly created file is durable only once its directory entry is; some
-	// platforms refuse to fsync a directory, which is not a durability failure.
-	if err := dir.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
-		return fmt.Errorf("fsync directory: %w", err)
-	}
-	return nil
+	return syncDir(filepath.Dir(path))
 }
 
 // syncFileOutput makes the file output's data durable before Write returns.
