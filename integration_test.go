@@ -308,7 +308,7 @@ func TestScannerFieldsAreAllowListed(t *testing.T) {
 		{"paths: [a]\nscanner: {lines: {custom_delimiter: ';'}}", CodeFieldNotAdmitted},
 		{"paths: [a]\nscanner: {lines: {omit_empty: true}}", CodeFieldNotAdmitted},
 		{"paths: [a]\nscanner: {to_the_end: {}}", ""},
-		{"paths: [a]\nscanner: {json_documents: {x: 1}}", CodeFieldNotAdmitted},
+		{"paths: [a]\nscanner: {json_documents: {}}", CodeFieldNotAdmitted},
 		{"paths: [a]\nscanner: {lines: {max_buffer_size: big}}", CodeConfigInvalid},
 		{"paths: [a]\nscanner: {lines: {nope: 1}}", CodeFieldNotAdmitted},
 		{"paths: [a]\nscanner: {lines: [1]}", CodeConfigInvalid},

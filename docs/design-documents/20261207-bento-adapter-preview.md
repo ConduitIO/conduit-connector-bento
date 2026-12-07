@@ -89,7 +89,7 @@ what keeps Bloblang out by construction, since none of the fields that carry it 
 messages carry paths and codes, never values; the text of a wrapped Bento error has its backtick- and double-quoted spans
 removed, because Bento quotes the offending value in a type error (`TestBentoErrorTextIsScrubbed`). Bento's parser does not
 reject unknown fields nested inside `scanner`, so only the top-level fields are allow-listed by the connector; the scanner
-name is checked against `lines`, `to_the_end` and `json_documents`.
+name is checked against `lines` and `to_the_end` (`json_documents` is not in the preview).
 
 ## Ack mapping (source)
 
@@ -212,15 +212,13 @@ What can happen to the system behind the two admitted components while Conduit i
 
 ## The file input hides scanner failures (found in review at 77f08ea)
 
-Bento's `lines` scanner fails on a line longer than `max_buffer_size` (64 KiB by default) and the `json_documents` scanner
-fails on a malformed document. The `file` input then closes that file, logs the error, moves on to the next path and finally
+Bento's `lines` scanner fails on a line longer than `max_buffer_size` (64 KiB by default). The `file` input then closes that file, logs the error, moves on to the next path and finally
 reports the end of input, so a source that trusted that signal went idle with the rest of the file never delivered and no
 error (invariants 3 and 6). Bento's public API gives a directly built component no logger and no file system hook (the
 `UseFS` environment option reaches only stream builders), so the connector checks independently:
 
 - At `Open`, before anything is read, it expands the path patterns (plain globs; `**` is refused) and reads every matched
-  file with the same splitting limits as the configured scanner (`bufio.Scanner` with the same buffer, or a
-  `json.Decoder` loop). A file the scanner cannot read to its end stops the source from starting with
+  file with the same splitting limits as the configured scanner (`bufio.Scanner` with the same buffer). A file the scanner cannot read to its end stops the source from starting with
   `bento.source.read_failed`; nothing from that file is delivered. Non-regular files are refused (a pipe cannot be read
   twice).
 - At the end of the input it checks again: the files are scanned once more; each must still be the file that was checked (same
@@ -230,16 +228,18 @@ error (invariants 3 and 6). Bento's public API gives a directly built component 
   not reproduce (EIO), fewer records arrive than the scan counts and the source stops (guards `bento-file-read-to-end`,
   `bento-file-count-check`; `TestFileInputLongLineFailsClosed`, `TestFileInputGrownLongLineFailsClosed`,
   `TestFileInputCountCheckCatchesDroppedRecord`, which feeds a valid file to a reader that silently drops one record).
-- The JSON mirror decodes into the same generic value Bento does (`any`), so a document Bento fails on fails here too
-  (`1e400`, found in review at ebe26bc). Numbers are read as `json.Number` and refused unless float64 keeps the value:
-  the shortest decimal that parses back to the same float64 must equal the number as written, compared exactly as rationals
-  (`big.Rat`). `0.1`, `1.5`, `1e10` pass; `0.1000000000000000055511151231257827`, a 20-digit integer, `9007199254740993`
-  and `1.00000000000000001e0` are refused, because Bento would hand on a different value (invariant 6). Exponents beyond
-  400 are refused before expansion. What passes may still be re-printed by Bento in another textual form (`1e10` as
-  `10000000000`); the value is the same. `TestFloatKeepsValue`, `TestFileInputLongLineFailsClosed`.
+- **The `json_documents` scanner is not in the preview** (refused at configure time, `bento.config.field_not_admitted`, "not
+  in this preview"). Bento's JSON scanner decodes each document into a generic value and re-encodes it, which changes what was
+  in the file: numbers go through float64 (a long decimal or a 20-digit integer is rounded, `1e400` makes the scanner fail),
+  invalid UTF-8 and lone surrogates are rewritten, and duplicate keys are dropped (found in review at ebe26bc and d7c56d9).
+  A mirror cannot make that safe, so the scanner waits for a later version with a decoder that preserves the bytes. The
+  preview ships `lines` and `to_the_end`, which pass bytes through.
 - Every matched file is `stat`ed by path and must be a regular file before it is opened, so a FIFO cannot block `Open`
-  (`TestFIFOInPathsIsRefusedWithoutBlocking`). A file that does not exist, or patterns that match no file, stop the source at
-  Open (Bento would retry the open silently forever).
+  (`TestFIFOInPathsIsRefusedWithoutBlocking`). A file that does not exist stops the source at Open (Bento would retry the open
+  silently forever), and **every configured path or pattern must match at least one file**: Bento skips a pattern that
+  matches nothing, so `[existing, zz*]` would run on the first file alone. The error names the pattern by index
+  (`input.config.paths[1]`; guard `bento-file-pattern-matches`, `TestEveryPathPatternMustMatch`).
+- `to_the_end` yields an empty file as one empty message; the count check expects it (`TestFileInputCountsMatchForEveryScanner`).
 - `max_buffer_size` is accepted from 1024 to 64 MiB; `-1`, `0` and smaller values are refused at configure time.
   `custom_delimiter` and `omit_empty` are not admitted, so the check and the scanner cannot differ on them.
 

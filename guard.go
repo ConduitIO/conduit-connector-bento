@@ -16,22 +16,18 @@ package bento
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
-	"math/big"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 )
 
 // Bento's file input hides scanner failures. When its scanner returns an error
-// (a line longer than max_buffer_size, a malformed JSON document) the input
+// (a line longer than max_buffer_size) the input
 // closes that file, logs the error, and goes on to the next path; at the end it
 // reports the end of input, so a source that relied on that signal would idle
 // with the rest of the file never delivered and no error (invariants 3 and 6).
@@ -56,7 +52,7 @@ import (
 type fileCheck struct {
 	// paths are the configured path patterns.
 	paths []string
-	// scanner is "lines", "json_documents" or "to_the_end".
+	// scanner is "lines" or "to_the_end".
 	scanner string
 	// maxToken is the lines scanner's max_buffer_size.
 	maxToken int
@@ -100,15 +96,25 @@ func readFail(msg, fix string, cause error) *Error {
 }
 
 // expand returns the files the patterns match, in order, without duplicates.
+// Every pattern must match at least one file: Bento expands the patterns once,
+// when the input starts, and a pattern that matches nothing is skipped without a
+// word, so a typo or a file that is not there yet would pass for an empty source.
 func (c *fileCheck) expand() ([]string, error) {
 	var files []string
 	seen := map[string]struct{}{}
-	for _, p := range c.paths {
+	for i, p := range c.paths {
 		matches := []string{p}
 		if strings.ContainsAny(p, `*?[\`) {
 			var err error
 			if matches, err = filepath.Glob(p); err != nil {
-				return nil, readFail("a path pattern cannot be expanded", "check the pattern", err)
+				return nil, readFail(fmt.Sprintf("path pattern %d cannot be expanded", i), "check the pattern", err)
+			}
+		}
+		if len(matches) == 0 {
+			// guard: bento-file-pattern-matches tests=TestEveryPathPatternMustMatch
+			return nil, &Error{
+				Code: CodeSourceRead, Path: fmt.Sprintf("%s[%d]", pathsField, i), Msg: fmt.Sprintf("path pattern %d matches no file", i),
+				Fix: "the patterns are expanded once, when the source starts; create the files first or remove the pattern",
 			}
 		}
 		for _, m := range matches {
@@ -129,9 +135,6 @@ func (c *fileCheck) verify() error {
 	files, err := c.expand()
 	if err != nil {
 		return err
-	}
-	if len(files) == 0 {
-		return readFail("the path patterns match no file", "the patterns are expanded once, when the source starts; create the files first", nil)
 	}
 	snapshot := make(map[string]fs.FileInfo, len(files))
 	for _, name := range files {
@@ -176,7 +179,7 @@ func (c *fileCheck) finish() error {
 		// Invariant 3: fewer records than the file holds means Bento dropped
 		// some without saying so; more means the file changed under it. Either
 		// way, stop.
-		// guard: bento-file-count-check tests=TestFileInputCountCheckCatchesDroppedRecord|TestFileInputJSONNumberBeyondFloat64FailsClosed
+		// guard: bento-file-count-check tests=TestFileInputCountCheckCatchesDroppedRecord|TestFileInputCountsMatchForEveryScanner
 		if got := delivered[key]; got != n {
 			return readFail(fmt.Sprintf("the input delivered %d records from a file that holds %d", got, n),
 				"records were dropped or the file changed while it was read; the pipeline restarts from the start of the file", nil)
@@ -235,101 +238,11 @@ func (c *fileCheck) scan(f io.Reader) (int, error) {
 			}
 			return 0, readFail("an input file cannot be read to its end", "check the file and the disk", osCause(err))
 		}
-	case "json_documents":
-		// Decoded into the same generic value Bento decodes into (any), so a
-		// document Bento fails on (a number outside float64) fails here too;
-		// numbers are read as json.Number to see them as written.
-		dec := json.NewDecoder(f)
-		dec.UseNumber()
-		for {
-			var v any
-			err := dec.Decode(&v)
-			if errors.Is(err, io.EOF) {
-				return n, nil
-			}
-			if err != nil {
-				return 0, &Error{
-					Code: CodeSourceRead, Path: "input.config.scanner.json_documents",
-					Msg: "an input file holds a JSON document the scanner cannot read; it cannot read past it",
-					Fix: "fix the file",
-				}
-			}
-			if nerr := checkNumbers(v); nerr != nil {
-				return 0, nerr
-			}
-			n++
-		}
-	default: // to_the_end yields the whole file as one message
-		b, err := io.Copy(io.Discard, f)
-		if err != nil {
+	default: // to_the_end yields the whole file as one message, an empty file as one empty message
+		if _, err := io.Copy(io.Discard, f); err != nil {
 			return 0, readFail("an input file cannot be read to its end", "check the file and the disk", osCause(err))
 		}
-		if b > 0 {
-			n = 1
-		}
+		n = 1
 	}
 	return n, nil
-}
-
-// checkNumbers refuses a number Bento would read wrongly. Bento decodes JSON
-// numbers into float64, which fails outside its range and silently rounds a
-// value with more digits than it holds (invariant 6). A number passes only when
-// float64 keeps its value: the shortest decimal that parses back to the same
-// float64 must equal the number as written, compared exactly (so 0.1, 1.5 and
-// 1e10 pass, and 0.1000000000000000055511151231257827, a 20-digit integer and
-// 1.00000000000000001e0 do not).
-func checkNumbers(v any) *Error {
-	switch t := v.(type) {
-	case json.Number:
-		if !floatKeepsValue(string(t)) {
-			return numErr("a number that a float64 cannot hold exactly")
-		}
-	case map[string]any:
-		for _, e := range t {
-			if err := checkNumbers(e); err != nil {
-				return err
-			}
-		}
-	case []any:
-		for _, e := range t {
-			if err := checkNumbers(e); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func numErr(what string) *Error {
-	return &Error{
-		Code: CodeSourceRead, Path: "input.config.scanner.json_documents",
-		Msg: "an input file holds " + what + "; Bento's JSON scanner cannot deliver it unchanged",
-		Fix: "fix the file, or carry the number as a string",
-	}
-}
-
-// maxExponent bounds the exponent of a number before it is expanded: beyond it
-// the value is out of float64 range or an underflow to zero, and expanding a
-// huge power of ten would cost memory.
-const maxExponent = 400
-
-// floatKeepsValue reports whether the decimal literal s survives a round trip
-// through float64 unchanged.
-func floatKeepsValue(s string) bool {
-	if i := strings.IndexAny(s, "eE"); i >= 0 {
-		exp, err := strconv.Atoi(strings.TrimPrefix(s[i+1:], "+"))
-		if err != nil || exp > maxExponent || exp < -maxExponent {
-			return false
-		}
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsInf(f, 0) {
-		return false
-	}
-	orig, ok := new(big.Rat).SetString(s)
-	if !ok {
-		return false
-	}
-	back, ok := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64))
-	return ok && orig.Cmp(back) == 0
 }

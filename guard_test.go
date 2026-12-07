@@ -98,15 +98,6 @@ func TestFileInputLongLineFailsClosed(t *testing.T) {
 	}{
 		{"default buffer, line over 64 KiB", "a\nb\n" + long + "\nc\nd\n", ""},
 		{"max_buffer_size 1024, line of 2000", "a\nb\n" + strings.Repeat("y", 2000) + "\nc\n", "scanner: {lines: {max_buffer_size: 1024}}"},
-		{"malformed JSON document", "{\"a\":1}\n{\"b\":\n{\"c\":3}\n", "scanner: {json_documents: {}}"},
-		{"JSON number outside float64 (the review's 1e400)", "{\"a\":1}\n{\"b\":1e400}\n{\"c\":3}\n{\"d\":4}\n", "scanner: {json_documents: {}}"},
-		{"JSON decimal float64 rounds", "{\"a\":0.1000000000000000055511151231257827}\n", "scanner: {json_documents: {}}"},
-		{"JSON 20-digit integer", "{\"a\":12345678901234567890}\n", "scanner: {json_documents: {}}"},
-		{"JSON exponent form that rounds", "{\"a\":1.00000000000000001e0}\n", "scanner: {json_documents: {}}"},
-		{"JSON huge exponent", "{\"a\":1e-99999999999}\n", "scanner: {json_documents: {}}"},
-		{"JSON integer Bento would round", "{\"a\":12345678901234567890}\n", "scanner: {json_documents: {}}"},
-		{"JSON big number nested", "{\"a\":[1,{\"b\":-1e999}]}\n", "scanner: {json_documents: {}}"},
-		{"truncated JSON document at the end", "{\"a\":1}\n{\"b\":", "scanner: {json_documents: {}}"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -253,7 +244,6 @@ func TestFileInputCountCheckCatchesDroppedRecord(t *testing.T) {
 	tests := []struct{ name, content, scanner string }{
 		{"lines", "l1\nl2\nl3\nl4\nl5\n", ""},
 		{"lines without a final newline", "l1\nl2\nl3\nl4\nl5", ""},
-		{"json_documents", "{\"a\":1}{\"b\":2}{\"c\":3}{\"d\":4}{\"e\":5}", "scanner: {json_documents: {}}"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -288,9 +278,8 @@ func TestFileInputCountsMatchForEveryScanner(t *testing.T) {
 		{"lines, last without newline", "a\nb", "", 2},
 		{"lines, CRLF", "a\r\nb\r\n", "", 2},
 		{"lines, empty file", "", "", 0},
-		{"json, many on one line", "{\"a\":1} {\"b\":2}\n[3]\n", "scanner: {json_documents: {}}", 3},
-		{"json, ordinary numbers", "{\"a\":9007199254740991,\"b\":1.5e10,\"c\":-0.25,\"d\":0.1,\"e\":1.5,\"f\":1e10,\"g\":0,\"h\":-0.0,\"i\":123456789.123e-3}\n", "scanner: {json_documents: {}}", 1},
 		{"to_the_end", "x\ny\n", "scanner: {to_the_end: {}}", 1},
+		{"to_the_end, empty file: one empty message", "", "scanner: {to_the_end: {}}", 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -399,22 +388,35 @@ func TestMissingFileAndEmptyGlobFailClosed(t *testing.T) {
 	requireFailsClosed(t, fmt.Sprintf("paths: [%q]", filepath.Join(dir, "*.nothing")), dir)
 }
 
-// TestFloatKeepsValue: a JSON number passes only when float64 holds it exactly,
-// compared as decimals, not as text.
-func TestFloatKeepsValue(t *testing.T) {
-	keep := []string{"0", "-0.0", "0.1", "1.5", "1e10", "1E10", "1e+10", "2.5e-3", "9007199254740991", "100", "0.30000000000000004", "1e-300", "123456789.123e-3", "5e-324"}
-	lose := []string{
-		"0.1000000000000000055511151231257827", "12345678901234567890", "9007199254740993", "1.00000000000000001e0",
-		"1e400", "-1e999", "1e-400", "1e-99999999999", "1e99999999999", "0.12345678901234567890123", "1152921504606846976",
-	}
-	for _, s := range keep {
-		if !floatKeepsValue(s) {
-			t.Errorf("%s should pass", s)
-		}
-	}
-	for _, s := range lose {
-		if floatKeepsValue(s) {
-			t.Errorf("%s should be refused", s)
-		}
-	}
+// TestEveryPathPatternMustMatch: every configured path or pattern must match at
+// least one regular file at Open; Bento would skip a pattern that matches nothing
+// without a word. The error names the pattern by index.
+func TestEveryPathPatternMustMatch(t *testing.T) {
+	is := is.New(t)
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "a.log")
+	is.NoErr(os.WriteFile(existing, []byte("x\n"), 0o600))
+
+	s := &Source{newReader: buildInput}
+	s.config.Input = InputConfig{Type: "file", Config: fmt.Sprintf("paths: [%q, %q]", existing, filepath.Join(dir, "zz*"))}
+	s.config.MaxPending, s.config.ShutdownGrace = 10, time.Second
+	is.NoErr(s.config.validate(admissions))
+	err := s.Open(context.Background(), nil)
+	is.Equal(CodeOf(err), CodeSourceRead)
+	is.True(strings.Contains(err.Error(), "input.config.paths[1]"))
+	is.True(strings.Contains(err.Error(), "pattern 1"))
+	is.True(!strings.Contains(err.Error(), dir))
+
+	// A pattern that matches only a directory is refused too.
+	is.NoErr(os.Mkdir(filepath.Join(dir, "sub1"), 0o700))
+	requireFailsClosed(t, fmt.Sprintf("paths: [%q, %q]", existing, filepath.Join(dir, "sub*")), dir)
+}
+
+// TestJSONDocumentsScannerIsNotInThePreview: refused when the connector is
+// configured, with a code and a message that says so.
+func TestJSONDocumentsScannerIsNotInThePreview(t *testing.T) {
+	is := is.New(t)
+	_, err := productionManifest().admitInput("file", "paths: [a]\nscanner: {json_documents: {}}")
+	is.Equal(CodeOf(err), CodeFieldNotAdmitted)
+	is.True(strings.Contains(err.Error(), "not in this preview"))
 }

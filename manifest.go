@@ -289,9 +289,8 @@ func checkBoolFalse(path string, v any) *Error {
 // admittedScanners are the Bento scanners the file input may use, with the
 // fields each accepts. They carry no Bloblang and no processors.
 var admittedScanners = map[string]map[string]fieldCheck{
-	scannerLines:     {"max_buffer_size": checkBufferSize},
-	"to_the_end":     {},
-	"json_documents": {},
+	scannerLines: {"max_buffer_size": checkBufferSize},
+	"to_the_end": {},
 }
 
 func checkScanner(path string, v any) *Error {
@@ -304,7 +303,7 @@ func checkScanner(path string, v any) *Error {
 		fields, ok := admittedScanners[name]
 		if !ok {
 			return newErr(CodeFieldNotAdmitted, path+"."+name,
-				"use one of: json_documents, lines, to_the_end", "scanner %q is not admitted", name)
+				"use one of: lines, to_the_end (json_documents is not in this preview)", "scanner %q is not admitted in the preview", name)
 		}
 		opts, ok := sub.(map[string]any)
 		if sub != nil && !ok {

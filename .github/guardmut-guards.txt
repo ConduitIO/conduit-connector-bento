@@ -1,6 +1,7 @@
 bento-ack-only-after-ack
 bento-direct-mode
 bento-file-count-check
+bento-file-pattern-matches
 bento-file-read-to-end
 bento-identity-change-refused
 bento-nack-never-acks
