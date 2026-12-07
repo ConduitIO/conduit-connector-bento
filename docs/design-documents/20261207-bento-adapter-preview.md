@@ -205,6 +205,8 @@ What can happen to the system behind the two admitted components while Conduit i
 | Disk full | n/a | The write fails; `Write` returns an error; nothing is acknowledged. |
 | Permission revoked | Start fails. | `Open` or `Write` fails with a code. |
 | Two writers on one file | n/a | Unsupported; lines can interleave. |
+| File truncated while it is read | Delivers what the file still holds; what was cut away is gone upstream, not lost by the connector. Delivered and counted agree, so the source goes on and idles. `TestFileInputTruncatedMidReadDeliversWhatRemains` | n/a |
+| File replaced while it is read (rename over the path) | Detected at the end of the input by identity (device and inode): `bento.source.read_failed`, "replaced". The restart reads the new file. `TestFileInputReplacedMidReadFailsClosed` | n/a |
 | Power loss | n/a | Reported-as-written records are fsynced first; a crash during the sync fails the write and it is retried (duplicates, no loss). |
 
 
@@ -221,10 +223,25 @@ error (invariants 3 and 6). Bento's public API gives a directly built component 
   `json.Decoder` loop). A file the scanner cannot read to its end stops the source from starting with
   `bento.source.read_failed`; nothing from that file is delivered. Non-regular files are refused (a pipe cannot be read
   twice).
-- At the end of the input it checks again, so a file that grew a long line after the first check is caught before the source
-  goes idle (guard `bento-file-read-to-end`; `TestFileInputLongLineFailsClosed`, `TestFileInputGrownLongLineFailsClosed`).
+- At the end of the input it checks again: the files are scanned once more; each must still be the file that was checked (same
+  device and inode, else `bento.source.read_failed` "replaced"); and the number of records Bento delivered from each file
+  (its `path` metadata) must equal the number of tokens the scan counts, for every scanner. The **count check is the
+  structural backstop**: wherever the mirror and Bento disagree about a document, or a read fails in a way the mirror does
+  not reproduce (EIO), fewer records arrive than the scan counts and the source stops (guards `bento-file-read-to-end`,
+  `bento-file-count-check`; `TestFileInputLongLineFailsClosed`, `TestFileInputGrownLongLineFailsClosed`,
+  `TestFileInputCountCheckCatchesDroppedRecord`, which feeds a valid file to a reader that silently drops one record).
+- The JSON mirror decodes into the same generic value Bento does (`any`), so a number outside float64 (`1e400`, which
+  Bento's scanner fails on, found in review at ebe26bc) fails at Open; it also refuses an integer above 2^53, which Bento
+  would round silently (invariant 6). Smaller JSON numbers pass through Bento as float64; a decimal with more digits than a
+  float64 holds is rounded by Bento and is not detected.
+- Every matched file is `stat`ed by path and must be a regular file before it is opened, so a FIFO cannot block `Open`
+  (`TestFIFOInPathsIsRefusedWithoutBlocking`). A file that does not exist, or patterns that match no file, stop the source at
+  Open (Bento would retry the open silently forever).
 - `max_buffer_size` is accepted from 1024 to 64 MiB; `-1`, `0` and smaller values are refused at configure time.
   `custom_delimiter` and `omit_empty` are not admitted, so the check and the scanner cannot differ on them.
+
+A file that grows or shrinks after Bento finished with it also mismatches the count. That fails closed, and the restart
+replays the file from the start, which is the safe direction (class R).
 
 Limits, stated: the check mirrors Bento's scanners rather than observing them; a failure Bento has and the check does not
 (a read error mid-file) is not detected by it. A file that changes in the instant between the end-of-input check and the

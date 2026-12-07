@@ -153,7 +153,7 @@ func (s *Source) ReadN(ctx context.Context, n int) ([]opencdc.Record, error) {
 		case errors.Is(err, service.ErrEndOfInput):
 			// Bento's file input reports the end after a scanner error as well.
 			// Check the files again before going idle.
-			if verr := s.verifyInput(); verr != nil {
+			if verr := s.finishInput(); verr != nil {
 				return nil, verr
 			}
 			s.ended = true
@@ -183,6 +183,21 @@ func (s *Source) ReadN(ctx context.Context, n int) ([]opencdc.Record, error) {
 			}
 		}
 	}
+}
+
+// finishInput runs the entry's check at the end of the input.
+func (s *Source) finishInput() error {
+	if s.check == nil {
+		return nil
+	}
+	if err := s.check.finish(); err != nil {
+		var e *Error
+		if errors.As(err, &e) {
+			return s.config.admitted.redact(e)
+		}
+		return err
+	}
+	return nil
 }
 
 // verifyInput runs the entry's independent file check, if it has one.
@@ -242,6 +257,9 @@ func (s *Source) records(seq uint64, batch service.MessageBatch) ([]opencdc.Reco
 			meta[metaPrefix+k] = v
 			return nil
 		})
+		if s.check != nil {
+			s.check.deliver(meta[metaPrefix+"path"])
+		}
 		pos := position{Session: s.session, Seq: seq, Idx: i, Type: a.entry.Name, Identity: a.identity}.encode()
 		out[i] = sdk.Util.Source.NewRecordCreate(pos, meta, nil, opencdc.RawData(bytes.Clone(body)))
 	}

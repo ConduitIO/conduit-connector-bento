@@ -99,6 +99,9 @@ func TestFileInputLongLineFailsClosed(t *testing.T) {
 		{"default buffer, line over 64 KiB", "a\nb\n" + long + "\nc\nd\n", ""},
 		{"max_buffer_size 1024, line of 2000", "a\nb\n" + strings.Repeat("y", 2000) + "\nc\n", "scanner: {lines: {max_buffer_size: 1024}}"},
 		{"malformed JSON document", "{\"a\":1}\n{\"b\":\n{\"c\":3}\n", "scanner: {json_documents: {}}"},
+		{"JSON number outside float64 (the review's 1e400)", "{\"a\":1}\n{\"b\":1e400}\n{\"c\":3}\n{\"d\":4}\n", "scanner: {json_documents: {}}"},
+		{"JSON integer Bento would round", "{\"a\":12345678901234567890}\n", "scanner: {json_documents: {}}"},
+		{"JSON big number nested", "{\"a\":[1,{\"b\":-1e999}]}\n", "scanner: {json_documents: {}}"},
 		{"truncated JSON document at the end", "{\"a\":1}\n{\"b\":", "scanner: {json_documents: {}}"},
 	}
 	for _, tt := range tests {
@@ -216,4 +219,178 @@ func TestErrorsHideRelativePathsAndPathsWithSpaces(t *testing.T) {
 	is.True(!strings.Contains(err.Error(), "tenant"))
 	is.True(!strings.Contains(err.Error(), "acme"))
 	_ = d.Teardown(context.Background())
+}
+
+// dropOneReader stands in for a Bento input that silently loses a batch, the way
+// a swallowed scanner error or a transient read error would: it reads the second
+// batch, acknowledges it upstream and hands over the third instead.
+type dropOneReader struct {
+	inputReader
+	n int
+}
+
+func (r *dropOneReader) ReadBatch(ctx context.Context) (service.MessageBatch, service.AckFunc, error) {
+	b, ack, err := r.inputReader.ReadBatch(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	r.n++
+	if r.n == 2 {
+		_ = ack(ctx, nil)
+		return r.inputReader.ReadBatch(ctx)
+	}
+	return b, ack, nil
+}
+
+// TestFileInputCountCheckCatchesDroppedRecord: the file is valid, the mirror scan
+// passes, and the input silently drops one record. Only the count comparison at
+// the end of the input can stop the source, for every scanner.
+func TestFileInputCountCheckCatchesDroppedRecord(t *testing.T) {
+	tests := []struct{ name, content, scanner string }{
+		{"lines", "l1\nl2\nl3\nl4\nl5\n", ""},
+		{"lines without a final newline", "l1\nl2\nl3\nl4\nl5", ""},
+		{"json_documents", "{\"a\":1}{\"b\":2}{\"c\":3}{\"d\":4}{\"e\":5}", "scanner: {json_documents: {}}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			is := is.New(t)
+			path := writeFile(t, []byte(tt.content))
+			s := &Source{newReader: func(a *admitted) (inputReader, error) {
+				r, err := buildInput(a)
+				return &dropOneReader{inputReader: r}, err
+			}}
+			s.config.Input = InputConfig{Type: "file", Config: fmt.Sprintf("paths: [%q]\n", path) + tt.scanner}
+			s.config.MaxPending, s.config.ShutdownGrace = 100, 5*time.Second
+			is.NoErr(s.config.validate(admissions))
+			is.NoErr(s.Open(context.Background(), nil)) // the mirror scan passes
+
+			err := readUntilStop(t, s)
+			is.Equal(CodeOf(err), CodeSourceRead)
+			is.True(strings.Contains(err.Error(), "delivered 4 records from a file that holds 5"))
+			_ = s.Teardown(context.Background())
+		})
+	}
+}
+
+// TestFileInputCountsMatchForEveryScanner: the count check agrees with Bento on
+// ordinary files, including empty lines, a last line without a newline, CRLF,
+// several documents on one line and an empty file.
+func TestFileInputCountsMatchForEveryScanner(t *testing.T) {
+	tests := []struct {
+		name, content, scanner string
+		want                   int
+	}{
+		{"lines with empty lines", "a\n\n\nb\n", "", 4},
+		{"lines, last without newline", "a\nb", "", 2},
+		{"lines, CRLF", "a\r\nb\r\n", "", 2},
+		{"lines, empty file", "", "", 0},
+		{"json, many on one line", "{\"a\":1} {\"b\":2}\n[3]\n", "scanner: {json_documents: {}}", 3},
+		{"json, numbers within range", "{\"a\":9007199254740991,\"b\":1.5e10,\"c\":-0.25}\n", "scanner: {json_documents: {}}", 1},
+		{"to_the_end", "x\ny\n", "scanner: {to_the_end: {}}", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			is := is.New(t)
+			path := writeFile(t, []byte(tt.content))
+			s := openFileSource(t, fmt.Sprintf("paths: [%q]\n", path)+tt.scanner, nil)
+			var got int
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			for {
+				recs, err := s.ReadN(ctx, 10)
+				for _, r := range recs {
+					got++
+					is.NoErr(s.Ack(ctx, r.Position))
+				}
+				if errors.Is(err, sdk.ErrBackoffRetry) {
+					break // the end of the input, and the count check passed
+				}
+				is.NoErr(err)
+			}
+			is.Equal(got, tt.want)
+			_ = s.Teardown(context.Background())
+		})
+	}
+}
+
+// TestFileInputTruncatedMidReadDeliversWhatRemains: a file cut short while it is
+// read yields what it still holds; the records that were cut away upstream are
+// gone from the upstream, not lost by the connector. Delivered and counted agree,
+// so the source goes on and idles.
+func TestFileInputTruncatedMidReadDeliversWhatRemains(t *testing.T) {
+	is := is.New(t)
+	var sb strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&sb, "line-%05d\n", i)
+	}
+	path := writeFile(t, []byte(sb.String()))
+	s := openFileSource(t, fmt.Sprintf("paths: [%q]", path), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	got := 0
+	first, err := s.ReadN(ctx, 5)
+	is.NoErr(err)
+	for _, r := range first {
+		got++
+		is.NoErr(s.Ack(ctx, r.Position))
+	}
+	is.NoErr(os.Truncate(path, 5000)) // 454 whole lines and a partial one
+	for {
+		recs, err := s.ReadN(ctx, 100)
+		for _, r := range recs {
+			got++
+			is.NoErr(s.Ack(ctx, r.Position))
+		}
+		if errors.Is(err, sdk.ErrBackoffRetry) {
+			break
+		}
+		is.NoErr(err)
+	}
+	is.Equal(got, 455) // what the file holds: 454 whole lines and the partial one
+	_ = s.Teardown(context.Background())
+}
+
+// TestFileInputReplacedMidReadFailsClosed: a file replaced while it is read (a
+// rotation that renames a new file over the path) is detected at the end of the
+// input by its identity, and stops the source. A restart reads the new file.
+func TestFileInputReplacedMidReadFailsClosed(t *testing.T) {
+	is := is.New(t)
+	var sb strings.Builder
+	for i := range 500 {
+		fmt.Fprintf(&sb, "old-%04d\n", i)
+	}
+	path := writeFile(t, []byte(sb.String()))
+	s := openFileSource(t, fmt.Sprintf("paths: [%q]", path), nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	first, err := s.ReadN(ctx, 5)
+	is.NoErr(err)
+	for _, r := range first {
+		is.NoErr(s.Ack(ctx, r.Position))
+	}
+	replacement := path + ".new"
+	is.NoErr(os.WriteFile(replacement, []byte("new-0\nnew-1\n"), 0o600))
+	is.NoErr(os.Rename(replacement, path))
+
+	err = readUntilStop(t, s)
+	is.Equal(CodeOf(err), CodeSourceRead)
+	is.True(strings.Contains(err.Error(), "replaced"))
+	_ = s.Teardown(context.Background())
+
+	// A restart reads the new file.
+	again := openFileSource(t, fmt.Sprintf("paths: [%q]", path), nil)
+	recs := readAll(t, again, 2, 10)
+	is.Equal(string(recs[0].Payload.After.Bytes()), "new-0")
+	_ = again.Teardown(context.Background())
+}
+
+// TestMissingFileAndEmptyGlobFailClosed: a file that does not exist, or a pattern
+// that matches nothing, stops the source at Open; Bento would retry the open
+// silently forever.
+func TestMissingFileAndEmptyGlobFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	requireFailsClosed(t, fmt.Sprintf("paths: [%q]", filepath.Join(dir, "nope.txt")), dir)
+	requireFailsClosed(t, fmt.Sprintf("paths: [%q]", filepath.Join(dir, "*.nothing")), dir)
 }
