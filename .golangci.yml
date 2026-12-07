@@ -71,6 +71,11 @@ linters:
     - wrapcheck
     - zerologlint
   settings:
+    goheader:
+      template-path: .golangci.goheader.template
+      values:
+        regexp:
+          copyright-year: 20[2-9]\d
     nolintlint:
       require-explanation: true
       require-specific: true
@@ -102,6 +107,7 @@ linters:
           - errcheck
           - forcetypeassert
           - funlen
+          - wrapcheck
           - gocognit
           - gosec
           - maintidx

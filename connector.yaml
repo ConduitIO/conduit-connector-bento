@@ -1,42 +1,82 @@
 version: "1.0"
 specification:
-  name: connectorname
-  summary: A brief description of your connector.
+  name: bento
+  summary: Run a Bento input or output as a Conduit source or destination (preview).
   description: |-
-    This is a detailed description of your connector.
+    **Preview. Not registered, not supported, not part of a Conduit release.**
 
-    It can contain information about the features and limitations of the connector, usage instructions, etc.
+    Runs one [Bento](https://github.com/warpstreamlabs/bento) component as a
+    Conduit connector: an input as a source, an output as a destination. Only
+    components in the connector's admission manifest run; everything else is
+    refused when the connector is configured, with a coded error. Records are
+    acknowledged upstream only after Conduit has acknowledged them.
 
-    By default, it's inserted into the README file and Markdown syntax can be used.
+    Admitted in this preview: input `file` (replays from the start on every
+    restart) and output `file` (requires `output.allowUnsyncedWrites`). Config
+    values are static: Bloblang, interpolation, processors and Bento batching
+    are refused.
   version: v0.0.1
-  author: Your Name
+  author: Meroxa, Inc.
   source:
     parameters:
-      - name: global_config_param_name
+      - name: input.type
         description: |-
-          GlobalConfigParam is named global_config_param_name and needs to be
-          provided by the user.
+          Type is the Bento input type, such as "file". Only inputs in the
+          admission manifest run; any other type is refused when the connector is
+          configured, with a coded error that says why.
         type: string
         default: ""
         validations:
           - type: required
             value: ""
-      - name: sourceConfigParam
-        description: SourceConfigParam must be provided by the user.
+      - name: acceptIdentityChange
+        description: |-
+          AcceptIdentityChange is the identity hash the connector printed when it
+          refused to start because the input's identity (type and the fields that
+          name the stream, such as the file paths) differs from the one stored in
+          the position. Setting it to that hash accepts the new identity once.
+          Leave it empty otherwise.
         type: string
         default: ""
+        validations: []
+      - name: input.config
+        description: |-
+          Config is the input's own configuration as a YAML mapping: the fields
+          that go under the input type in a Bento config, without the type as a
+          wrapper key. Values are static: Bloblang, interpolation functions
+          (`${! ... }`), processors and batch policies are refused.
+        type: string
+        default: ""
+        validations: []
+      - name: maxPending
+        description: |-
+          MaxPending bounds the records that were read from the input and are not
+          yet acknowledged upstream. When it is reached the source stops reading
+          until Conduit acknowledges more. It must be at least the sdk.batch.size
+          the pipeline uses, or the source stalls.
+        type: int
+        default: "1024"
         validations:
-          - type: required
-            value: ""
+          - type: greater-than
+            value: "0"
+      - name: shutdownGrace
+        description: |-
+          ShutdownGrace is how long teardown waits for the Bento input to close
+          after every open batch was handed back unacknowledged.
+        type: duration
+        default: 30s
+        validations: []
       - name: sdk.batch.delay
-        description: Maximum delay before an incomplete batch is read from the source.
+        description: |-
+          Maximum delay before an incomplete batch is read from the source. 0
+          returns what is already queued without waiting.
         type: duration
         default: "0"
         validations: []
       - name: sdk.batch.size
         description: Maximum size of batch before it gets read from the source.
         type: int
-        default: "0"
+        default: "100"
         validations:
           - type: greater-than
             value: "-1"
@@ -90,22 +130,44 @@ specification:
             value: avro
   destination:
     parameters:
-      - name: global_config_param_name
+      - name: output.type
         description: |-
-          GlobalConfigParam is named global_config_param_name and needs to be
-          provided by the user.
+          Type is the Bento output type, such as "file". Only outputs in the
+          admission manifest run.
         type: string
         default: ""
         validations:
           - type: required
             value: ""
-      - name: destinationConfigParam
-        description: DestinationConfigParam must be either yes or no (defaults to yes).
+      - name: output.allowUnsyncedWrites
+        description: |-
+          AllowUnsyncedWrites is the opt-in for outputs whose successful return
+          means the data reached the operating system, not stable storage (the
+          `file` output). With it a record reported as written survives a kill -9
+          of Conduit but can be lost on power loss or a kernel crash.
+        type: bool
+        default: ""
+        validations: []
+      - name: output.config
+        description: |-
+          Config is the output's own configuration as a YAML mapping, see
+          input.config. Values are static.
         type: string
-        default: "yes"
-        validations:
-          - type: inclusion
-            value: yes,no
+        default: ""
+        validations: []
+      - name: shutdownGrace
+        description: ShutdownGrace is how long teardown waits for the Bento output to close.
+        type: duration
+        default: 30s
+        validations: []
+      - name: writeTimeout
+        description: |-
+          WriteTimeout is how long one write may wait for the output to report
+          success or failure. When it passes the write fails and the pipeline stops;
+          a record may still be written late, which can duplicate it after a retry.
+        type: duration
+        default: 60s
+        validations: []
       - name: sdk.batch.delay
         description: Maximum delay before an incomplete batch is written to the destination.
         type: duration
@@ -139,7 +201,7 @@ specification:
       - name: sdk.record.format
         description: |-
           The format of the output record. See the Conduit documentation for a full
-          list of supported formats (https://conduit.io/docs/using/connectors/configuration-parameters/output-format).
+          list of supported formats (https://conduitdata.io/docs/using/connectors/configuration-parameters/output-format).
         type: string
         default: opencdc/json
         validations: []

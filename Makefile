@@ -2,11 +2,19 @@ VERSION=$(shell git describe --tags --dirty --always)
 
 .PHONY: build
 build:
-	go build -ldflags "-X 'github.com/conduitio/conduit-connector-connectorname.version=${VERSION}'" -o conduit-connector-connectorname cmd/connector/main.go
+	go build -ldflags "-X 'github.com/conduitio/conduit-connector-bento.version=${VERSION}'" -o conduit-connector-bento cmd/connector/main.go
 
 .PHONY: test
 test:
 	go test $(GOTEST_FLAGS) -race ./...
+
+.PHONY: test-short
+test-short:
+	go test $(GOTEST_FLAGS) -short -race ./...
+
+.PHONY: license-audit
+license-audit:
+	python3 -I scripts/license_audit.py
 
 .PHONY: test-integration
 test-integration:

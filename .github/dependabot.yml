@@ -15,6 +15,11 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    ignore:
+      # A Bento bump can change an input's ack or close behavior, so it is a
+      # data-path change: manual, reviewed, with the full suite and the license
+      # audit. It must never reach the auto-merge workflow.
+      - dependency-name: "github.com/warpstreamlabs/bento"
     commit-message:
       prefix: "go.mod:"
 

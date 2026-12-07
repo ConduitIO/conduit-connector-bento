@@ -1,0 +1,4 @@
+bento-ack-only-after-ack
+bento-direct-mode
+bento-identity-change-refused
+bento-nack-never-acks
