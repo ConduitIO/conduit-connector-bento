@@ -85,7 +85,8 @@ func (d *Destination) Write(ctx context.Context, recs []opencdc.Record) (int, er
 	if len(recs) == 0 {
 		return 0, nil
 	}
-	entry := d.config.admitted.entry
+	a0 := d.config.admitted
+	entry := a0.entry
 	if d.broken != nil {
 		return 0, &Error{
 			Code: CodeOutputUnusable, Path: kindOutput, Msg: "an earlier write failed and may have left a partial message in the output",
@@ -112,23 +113,23 @@ func (d *Destination) Write(ctx context.Context, recs []opencdc.Record) (int, er
 		return d.makeDurable(len(recs), entry)
 	}
 	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-		return 0, &Error{
+		return 0, a0.redact(&Error{
 			Code: CodeWriteTimeout, Path: "writeTimeout", Msg: fmt.Sprintf("the output did not report a result within %s", d.config.WriteTimeout),
 			Fix: "check that the destination system is reachable, or raise writeTimeout", Err: err,
-		}
+		})
 	}
 
 	var be *service.BatchError
 	if !entry.TornWrites && errors.As(err, &be) {
 		if prefix, ok := failedPrefix(be, msgs); ok && prefix > 0 {
-			return prefix, &Error{
+			return prefix, a0.redact(&Error{
 				Code: CodePartialWrite, Path: kindOutput,
 				Msg: fmt.Sprintf("the output wrote the first %d of %d records and failed on the rest", prefix, len(recs)),
 				Fix: "the failed records are retried by the pipeline; fix the cause shown", Err: err,
-			}
+			})
 		}
 	}
-	return 0, &Error{Code: CodeWriteFailed, Path: kindOutput, Msg: "the output failed the write", Fix: "the records are retried by the pipeline; fix the cause shown", Err: err}
+	return 0, a0.redact(&Error{Code: CodeWriteFailed, Path: kindOutput, Msg: "the output failed the write", Fix: "the records are retried by the pipeline; fix the cause shown", Err: err})
 }
 
 // makeDurable runs the entry's AfterWrite hook (fsync) and reports n records
@@ -141,10 +142,10 @@ func (d *Destination) makeDurable(n int, e *entry) (int, error) {
 		if e.TornWrites {
 			d.broken = serr
 		}
-		return 0, &Error{
+		return 0, d.config.admitted.redact(&Error{
 			Code: CodeSyncFailed, Path: kindOutput, Msg: "the output wrote the records but they could not be made durable",
 			Fix: "nothing is reported as written; the pipeline retries after the cause (disk, permissions) is fixed", Err: serr,
-		}
+		})
 	}
 	return n, nil
 }

@@ -73,6 +73,9 @@ type entry struct {
 	// write: nothing is reported as written, so Conduit does not acknowledge
 	// upstream (invariant 1).
 	AfterWrite func(cfg map[string]any) error
+	// Check returns an independent check of the files an input reads, see
+	// fileCheck. It is built from the validated configuration.
+	Check func(cfg map[string]any) *fileCheck
 	// TornWrites marks an output whose failed write can leave part of a message
 	// behind (the file output writes a message and its newline with two calls).
 	// For such an output the destination writes one message per call, stops at
@@ -110,8 +113,9 @@ const (
 )
 
 const (
-	typeFile   = "file"
-	fieldPaths = "paths"
+	scannerLines = "lines"
+	typeFile     = "file"
+	fieldPaths   = "paths"
 )
 
 // productionManifest returns the components the connector ships with. Every
@@ -136,6 +140,7 @@ func fileInputEntry() *entry {
 			"delete_on_finish":  checkBoolFalse,
 			"auto_replay_nacks": checkBoolFalse,
 		},
+		Check:    newFileInputCheck,
 		Required: []string{fieldPaths},
 		Forced:   map[string]any{"delete_on_finish": false, "auto_replay_nacks": false},
 		Identity: []string{fieldPaths},
@@ -151,10 +156,10 @@ func fileOutputEntry() *entry {
 		Class: ClassD,
 		Fields: map[string]fieldCheck{
 			"path":  checkStaticString,
-			"codec": checkStringIn("lines"),
+			"codec": checkStringIn(scannerLines),
 		},
 		Required:   []string{"path"},
-		Forced:     map[string]any{"codec": "lines"},
+		Forced:     map[string]any{"codec": scannerLines},
 		Prepare:    prepareFileOutput,
 		TornWrites: true,
 		AfterWrite: syncFileOutput,
@@ -227,6 +232,10 @@ func checkStringList(nonEmpty bool) fieldCheck {
 			return newErr(CodeConfigInvalid, path, "list at least one value", "the list is empty")
 		}
 		for i, e := range list {
+			if s, ok := e.(string); ok && strings.Contains(s, "**") {
+				return newErr(CodeRequireViolated, fmt.Sprintf("%s[%d]", path, i), "use plain globs (*, ?, [..]) without **",
+					"recursive globs (**) are not admitted: the connector checks the matched files itself and cannot expand them the way Bento does")
+			}
 			if _, ok := e.(string); !ok {
 				return newErr(CodeConfigInvalid, fmt.Sprintf("%s[%d]", path, i), "use strings only", "expected a string")
 			}
@@ -280,7 +289,7 @@ func checkBoolFalse(path string, v any) *Error {
 // admittedScanners are the Bento scanners the file input may use, with the
 // fields each accepts. They carry no Bloblang and no processors.
 var admittedScanners = map[string]map[string]fieldCheck{
-	"lines":          {"custom_delimiter": checkStaticString, "max_buffer_size": checkInt, "omit_empty": checkBool},
+	scannerLines:     {"max_buffer_size": checkBufferSize},
 	"to_the_end":     {},
 	"json_documents": {},
 }
@@ -314,16 +323,22 @@ func checkScanner(path string, v any) *Error {
 	return nil
 }
 
-func checkInt(path string, v any) *Error {
-	if _, ok := v.(int); !ok {
+// Bounds of scanner.lines.max_buffer_size. Below the floor a line of ordinary
+// size ends the scanner; -1 and 0 mean something else to Bento's scanner than a
+// limit.
+const (
+	minBufferSize = 1024
+	maxBufferSize = 64 << 20
+)
+
+func checkBufferSize(path string, v any) *Error {
+	n, ok := v.(int)
+	if !ok {
 		return newErr(CodeConfigInvalid, path, "set it to an integer", "expected an integer")
 	}
-	return nil
-}
-
-func checkBool(path string, v any) *Error {
-	if _, ok := v.(bool); !ok {
-		return newErr(CodeConfigInvalid, path, "set it to true or false", "expected a boolean")
+	if n < minBufferSize || n > maxBufferSize {
+		return newErr(CodeRequireViolated, path, fmt.Sprintf("use a value from %d to %d, or remove it for the default (%d)", minBufferSize, maxBufferSize, defaultMaxBufferSize),
+			"max_buffer_size is out of range")
 	}
 	return nil
 }

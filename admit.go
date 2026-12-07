@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -48,6 +49,8 @@ type admitted struct {
 	// identity is a hash of the type and the identity fields, never of other
 	// values. It is stored in positions.
 	identity string
+	// paths are the configured file paths, removed from error text.
+	paths []string
 }
 
 // admitInput decides whether the input may run and returns the configuration to
@@ -103,7 +106,7 @@ func (m *manifest) admit(
 		cfg[k] = e.Forced[k]
 	}
 
-	return &admitted{entry: e, kind: kind, cfg: cfg, identity: identityHash(typ, e, cfg)}, nil
+	return &admitted{entry: e, kind: kind, cfg: cfg, identity: identityHash(typ, e, cfg), paths: pathValues(cfg)}, nil
 }
 
 func (m *manifest) notAdmitted(kind, typ, path string, entries map[string]*entry, refused map[string]refusal) error {
@@ -228,3 +231,35 @@ func sortedMapKeys[V any](m map[string]V) []string {
 }
 
 func sortedFieldNames(e *entry) []string { return sortedMapKeys(e.Fields) }
+
+// pathValues returns the values of the path fields of a file component.
+func pathValues(cfg map[string]any) []string {
+	var out []string
+	add := func(p string) {
+		// The path and every directory above it: an error can name any of them.
+		for d := filepath.Clean(p); d != "." && d != string(filepath.Separator) && d != filepath.VolumeName(d); d = filepath.Dir(d) {
+			out = append(out, d)
+		}
+		out = append(out, p)
+	}
+	if p, ok := cfg["path"].(string); ok {
+		add(p)
+	}
+	if l, ok := cfg["paths"].([]any); ok {
+		for _, e := range l {
+			if p, ok := e.(string); ok {
+				add(p)
+			}
+		}
+	}
+	// Longest first, so a path is removed whole before its parents are.
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// redact attaches the configured paths to an error so they are removed from its
+// cause's text.
+func (a *admitted) redact(e *Error) *Error {
+	e.Redact = a.paths
+	return e
+}

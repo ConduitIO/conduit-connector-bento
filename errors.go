@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // Stable error codes. They are a public contract: agents and runbooks match on
@@ -101,6 +102,8 @@ type Error struct {
 	Fix string
 	// Err is the cause, if any.
 	Err error
+	// Redact lists configured values (file paths) removed from the cause's text.
+	Redact []string
 }
 
 // Error implements error. The format is stable:
@@ -114,7 +117,13 @@ func (e *Error) Error() string {
 		s += "; fix: " + e.Fix
 	}
 	if e.Err != nil {
-		s += ": " + scrub(e.Err.Error())
+		txt := e.Err.Error()
+		for _, r := range e.Redact {
+			if r != "" {
+				txt = strings.ReplaceAll(txt, r, "[path removed]")
+			}
+		}
+		s += ": " + scrub(txt)
 	}
 	return s
 }

@@ -29,7 +29,7 @@ the configuration path and a suggested fix.
 
 | Kind | Component | Delivery class | Notes |
 | --- | --- | --- | --- |
-| input | `file` | R: replays from the start | No cursor. **Every start reads from the first line**, so a restart delivers records again. For resume, use Conduit's own file connector. `delete_on_finish` and `auto_replay_nacks` are forced off. |
+| input | `file` | R: replays from the start; fails closed on a line the scanner cannot read | No cursor. **Every start reads from the first line**, so a restart delivers records again. For resume, use Conduit's own file connector. `delete_on_finish` and `auto_replay_nacks` are forced off. |
 | output | `file` | D: durable on return | Appends one line per record with `write(2)`, then the connector `fsync`s the file (and its directory) before `Write` returns, so Conduit acknowledges upstream only data that is on stable storage. If the sync fails, nothing is reported as written (`bento.destination.sync_failed`). `codec` is forced to `lines`. |
 
 That is the whole preview set: the preview ships the mechanism, and two components that exercise all of it without an
@@ -252,6 +252,11 @@ duplicates are possible, loss is not.
   the directory-queue test input: 0 to 1 acknowledged records of 30 came back after a kill right after 12 acks (the test
   bounds it at 3, `TestKill9RightAfterAck`). With the ack settled first, acknowledged records come back zero times and the
   one record that was written but not acknowledged comes back once (`TestKill9AtLeastOnce`).
+- **Lines the scanner cannot read.** Bento's `file` input drops the rest of a file when a line is longer than
+  `max_buffer_size` (64 KiB by default) or a JSON document is malformed, and then reports the end of input. The connector
+  checks the files itself, before it starts and again at the end of the input, and fails with `bento.source.read_failed`
+  instead of going idle. `scanner.lines.max_buffer_size` must be 1024 to 67108864; `**` globs, `custom_delimiter` and
+  `omit_empty` are not admitted.
 - **Failed writes.** Bento's file output can leave a partial line when a write fails. After any write or sync error the
   destination refuses every later `Write` (`bento.destination.output_unusable`, nothing written) until it is opened again,
   which ends the torn line. It also writes one message per call and stops at the first failure, so nothing is written behind

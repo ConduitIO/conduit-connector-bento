@@ -50,6 +50,7 @@ type Source struct {
 	// component that records ack calls.
 	newReader func(*admitted) (inputReader, error)
 
+	check   *fileCheck
 	session string
 	reader  inputReader
 	ledger  *ledger
@@ -95,6 +96,12 @@ func (s *Source) Open(ctx context.Context, pos opencdc.Position) error {
 		}
 	}
 
+	if a.entry.Check != nil {
+		s.check = a.entry.Check(a.cfg)
+		if err := s.verifyInput(); err != nil {
+			return err
+		}
+	}
 	reader, err := s.newReader(a)
 	if err != nil {
 		return err
@@ -144,6 +151,11 @@ func (s *Source) ReadN(ctx context.Context, n int) ([]opencdc.Record, error) {
 		switch {
 		case err == nil:
 		case errors.Is(err, service.ErrEndOfInput):
+			// Bento's file input reports the end after a scanner error as well.
+			// Check the files again before going idle.
+			if verr := s.verifyInput(); verr != nil {
+				return nil, verr
+			}
 			s.ended = true
 			continue
 		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
@@ -151,10 +163,10 @@ func (s *Source) ReadN(ctx context.Context, n int) ([]opencdc.Record, error) {
 		default:
 			// An input that died must not look idle: the error is returned,
 			// never converted to ErrBackoffRetry.
-			return nil, &Error{
+			return nil, s.config.admitted.redact(&Error{
 				Code: CodeSourceRead, Path: kindInput, Msg: "the Bento input " + s.config.admitted.entry.Name + " failed while reading",
 				Fix: "the upstream still holds every record that was not acknowledged; fix the input and restart the pipeline", Err: err,
-			}
+			})
 		}
 
 		seq := s.ledger.add(ack, len(batch))
@@ -171,6 +183,21 @@ func (s *Source) ReadN(ctx context.Context, n int) ([]opencdc.Record, error) {
 			}
 		}
 	}
+}
+
+// verifyInput runs the entry's independent file check, if it has one.
+func (s *Source) verifyInput() error {
+	if s.check == nil {
+		return nil
+	}
+	if err := s.check.verify(); err != nil {
+		var e *Error
+		if errors.As(err, &e) {
+			return s.config.admitted.redact(e)
+		}
+		return err
+	}
+	return nil
 }
 
 // waitForRoom blocks until an ack frees room or the context is done. The first

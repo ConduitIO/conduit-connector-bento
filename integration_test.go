@@ -300,7 +300,13 @@ func TestScannerFieldsAreAllowListed(t *testing.T) {
 		cfg  string
 		code string
 	}{
-		{"paths: [a]\nscanner: {lines: {custom_delimiter: ';', max_buffer_size: 100, omit_empty: true}}", ""},
+		{"paths: [a]\nscanner: {lines: {max_buffer_size: 1024}}", ""},
+		{"paths: [a]\nscanner: {lines: {max_buffer_size: 1023}}", CodeRequireViolated},
+		{"paths: [a]\nscanner: {lines: {max_buffer_size: -1}}", CodeRequireViolated},
+		{"paths: [a]\nscanner: {lines: {max_buffer_size: 0}}", CodeRequireViolated},
+		{"paths: [a]\nscanner: {lines: {max_buffer_size: 67108865}}", CodeRequireViolated},
+		{"paths: [a]\nscanner: {lines: {custom_delimiter: ';'}}", CodeFieldNotAdmitted},
+		{"paths: [a]\nscanner: {lines: {omit_empty: true}}", CodeFieldNotAdmitted},
 		{"paths: [a]\nscanner: {to_the_end: {}}", ""},
 		{"paths: [a]\nscanner: {json_documents: {x: 1}}", CodeFieldNotAdmitted},
 		{"paths: [a]\nscanner: {lines: {max_buffer_size: big}}", CodeConfigInvalid},

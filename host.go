@@ -83,7 +83,7 @@ func buildInput(a *admitted) (inputReader, error) {
 	// guard: bento-direct-mode tests=TestNoStreamMode|TestSourceNeverAcksOnRead
 	in, err := parsed.FieldInput("input")
 	if err != nil {
-		return nil, &Error{Code: CodeSourceStart, Path: kindInput, Msg: "could not build the Bento input " + a.entry.Name, Err: err}
+		return nil, a.redact(&Error{Code: CodeSourceStart, Path: kindInput, Msg: "could not build the Bento input " + a.entry.Name, Err: err})
 	}
 	return in, nil
 }
@@ -95,7 +95,7 @@ func buildOutput(a *admitted) (outputWriter, error) {
 	}
 	out, err := parsed.FieldOutput("output")
 	if err != nil {
-		return nil, &Error{Code: CodeDestinationStart, Path: kindOutput, Msg: "could not build the Bento output " + a.entry.Name, Err: err}
+		return nil, a.redact(&Error{Code: CodeDestinationStart, Path: kindOutput, Msg: "could not build the Bento output " + a.entry.Name, Err: err})
 	}
 	return out, nil
 }

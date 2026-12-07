@@ -208,9 +208,31 @@ What can happen to the system behind the two admitted components while Conduit i
 | Power loss | n/a | Reported-as-written records are fsynced first; a crash during the sync fails the write and it is retried (duplicates, no loss). |
 
 
+## The file input hides scanner failures (found in review at 77f08ea)
+
+Bento's `lines` scanner fails on a line longer than `max_buffer_size` (64 KiB by default) and the `json_documents` scanner
+fails on a malformed document. The `file` input then closes that file, logs the error, moves on to the next path and finally
+reports the end of input, so a source that trusted that signal went idle with the rest of the file never delivered and no
+error (invariants 3 and 6). Bento's public API gives a directly built component no logger and no file system hook (the
+`UseFS` environment option reaches only stream builders), so the connector checks independently:
+
+- At `Open`, before anything is read, it expands the path patterns (plain globs; `**` is refused) and reads every matched
+  file with the same splitting limits as the configured scanner (`bufio.Scanner` with the same buffer, or a
+  `json.Decoder` loop). A file the scanner cannot read to its end stops the source from starting with
+  `bento.source.read_failed`; nothing from that file is delivered. Non-regular files are refused (a pipe cannot be read
+  twice).
+- At the end of the input it checks again, so a file that grew a long line after the first check is caught before the source
+  goes idle (guard `bento-file-read-to-end`; `TestFileInputLongLineFailsClosed`, `TestFileInputGrownLongLineFailsClosed`).
+- `max_buffer_size` is accepted from 1024 to 64 MiB; `-1`, `0` and smaller values are refused at configure time.
+  `custom_delimiter` and `omit_empty` are not admitted, so the check and the scanner cannot differ on them.
+
+Limits, stated: the check mirrors Bento's scanners rather than observing them; a failure Bento has and the check does not
+(a read error mid-file) is not detected by it. A file that changes in the instant between the end-of-input check and the
+end of the run is the same as data appended after a read.
+
 ## Errors and paths
 
-Error text from Bento or the operating system has quoted spans and absolute paths removed (`bento.destination.write_failed ...:
+Error text from Bento or the operating system has quoted spans, absolute paths and the configured paths (and every directory above them, relative or with spaces) removed (`bento.destination.write_failed ...:
 write [path removed]: file too large`), because a configured path can name a tenant. The connector's own messages name the
 configuration path (`output.config.path`), not its value.
 
