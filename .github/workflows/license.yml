@@ -1,0 +1,23 @@
+name: license
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  license-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      # Fails when a module linked into the connector has no recognised
+      # permissive license, or any linked source file carries the Redpanda
+      # Community License header.
+      - name: License audit
+        run: make license-audit
