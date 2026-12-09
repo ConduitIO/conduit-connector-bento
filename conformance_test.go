@@ -31,7 +31,7 @@ import (
 
 func requireDocker(t *testing.T) {
 	t.Helper()
-	if err := exec.CommandContext(t.Context(), "docker", "info").Run(); err != nil { //nolint:gosec // fixed arguments
+	if err := exec.CommandContext(t.Context(), "docker", "info").Run(); err != nil {
 		if os.Getenv("CI") != "" {
 			t.Fatalf("conformance tests need Docker in CI: %v", err)
 		}
@@ -41,7 +41,7 @@ func requireDocker(t *testing.T) {
 
 func docker(tb testing.TB, args ...string) string {
 	tb.Helper()
-	out, err := exec.CommandContext(tb.Context(), "docker", args...).CombinedOutput() //nolint:gosec // test helper; the caller fixes the arguments
+	out, err := exec.CommandContext(tb.Context(), "docker", args...).CombinedOutput()
 	if err != nil {
 		tb.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
@@ -76,7 +76,7 @@ func startContainer(tb testing.TB, prefix, image string, ports, options, command
 	args = append(args, image)
 	args = append(args, command...)
 	// The test's own context is canceled by the time cleanups run.
-	tb.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", c.name).Run() }) //nolint:gosec // test helper
+	tb.Cleanup(func() { _ = exec.CommandContext(context.Background(), "docker", "rm", "-f", c.name).Run() })
 	docker(tb, args...)
 	return c
 }
