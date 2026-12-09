@@ -320,8 +320,8 @@ func TestNSQOutputLosesAcknowledgedMessagesOnBrokerKill(t *testing.T) {
 		stop     func(testing.TB, *container)
 		wantKept int64
 	}{
-		{"sigkill", func(tb testing.TB, c *container) { c.kill(tb) }, 0},
-		{"graceful_stop_control", func(tb testing.TB, c *container) { c.stop(tb) }, 5},
+		{"sigkill", func(tb testing.TB, c *container) { tb.Helper(); c.kill(tb) }, 0},
+		{"graceful_stop_control", func(tb testing.TB, c *container) { tb.Helper(); c.stop(tb) }, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
