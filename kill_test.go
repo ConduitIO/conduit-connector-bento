@@ -95,7 +95,9 @@ func runHelper(mode string) int {
 	}
 
 	acked, written, idle := 0, 0, 0
-	for idle < 3 {
+	// A broker input needs a moment to connect and may deliver late, so before
+	// the first record the child waits up to ~12 s; afterwards, three idle reads.
+	for idle < 3 || (written == 0 && idle < 30) {
 		rctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 		recs, err := src.ReadN(rctx, 1)
 		cancel()

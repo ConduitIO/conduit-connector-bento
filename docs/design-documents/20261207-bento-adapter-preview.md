@@ -50,6 +50,26 @@ forgets the record), `kafka_franz`, `kafka` (resets silently on an expired offse
 `reject`, `reject_errored`, `stdout`, `inproc`, `broker`, `switch`, `fallback`, `retry` (class E). Any other type is
 `not_admitted`.
 
+**`nsq` was evaluated against nsqd v1.3.0 and is refused, input and output** (2026-12-08; #3547 proposed it as a starter
+entry "if verified class A"; it is not). Each finding has a test that starts a real nsqd in Docker
+(`nsq_conformance_test.go`):
+
+- Input, silent stall then silent skip (`TestNSQChannelDeletedWhileRunningStallsThenSkips`). When the channel is deleted
+  (nsqadmin has a button for it) the Bento input's client never subscribes again: the source idles with no error. A restart
+  creates the channel anew at the end of the topic, so what was published in between never reaches it. The adapter cannot
+  tell, and the entry's external-state row ("subscription deleted and recreated: refuse, never skip silently; where the
+  component cannot tell, not admitted") is not met.
+- Input, deletion by attempt count (`TestNSQDefaultMaxAttemptsDropsMessage`). Bento defaults `max_attempts` to 5; go-nsq
+  finishes, which deletes at nsqd, a message delivered more often. Forcing `max_attempts: 0` would close this one; it does
+  not close the first.
+- Ephemeral channels (`#ephemeral`) are deleted with their messages when the last consumer leaves
+  (`TestNSQEphemeralChannelDeletedOnDisconnect`).
+- Output (`TestNSQOutputLosesAcknowledgedMessagesOnBrokerKill`). nsqd answers a publish from its memory queue and does not
+  fsync before it replies: five messages that were answered `OK` are gone after a SIGKILL of nsqd (kept after a graceful
+  stop). A destination that reported them as written would have Conduit acknowledge the records upstream (invariant 1).
+- Redelivery after a kill waits for nsqd's `--msg-timeout` (60s by default) and a graceful stop requeues with go-nsq's
+  default delay (`TestNSQ*` logs show `deferred=10`): latency, not loss, but worth knowing before choosing this system.
+
 **Unsupported, and refused rather than ignored:** Bloblang and interpolation (`${! ... }`) anywhere in the component
 configuration; the fields `processors`, `batching`, `check`, `mapping`, `bloblang`, `mutation`, `branches`, `cases`;
 `broker`, `switch`, `fallback`, `batched`, `resource`, `read_until`, `sequence`, `inproc`, `dynamic` wrappers; Bento
