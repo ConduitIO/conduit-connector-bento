@@ -38,7 +38,8 @@ external system. Further components are added one at a time, each with a real-sy
 
 Refused with a reason: at-most-once inputs (`generate`, `http_server`, `http_client`, `stdin`, `socket`, `websocket`,
 `file_tail`, `nats`, `mqtt`, `redis_list`, `redis_pubsub`), inputs that keep resume state outside Conduit's checkpoint or
-reset silently (`kafka_franz`, `kafka`, `cockroachdb_changefeed`, `aws_kinesis`, `gcp_spanner_cdc`), `nsq` (a deleted channel
+reset silently (`kafka_franz`, `kafka`, `cockroachdb_changefeed`, `aws_kinesis`, `gcp_spanner_cdc`), `amqp_1` (on RabbitMQ a quorum queue deletes a message after 20 deliveries unless it has a dead-letter exchange, which the
+adapter cannot see), `nsq` (a deleted channel
 stalls the input with no error and a restart then skips what was published meanwhile; a message is deleted after 5
 deliveries by default), and outputs whose success does not mean written (`drop`, `stdout`, `inproc`, `nsq` (answers
 from nsqd's memory queue, lost on a broker kill), wrappers such as `broker`, `switch`, `fallback`, `retry`).

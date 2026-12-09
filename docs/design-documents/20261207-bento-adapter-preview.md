@@ -70,6 +70,16 @@ entry "if verified class A"; it is not). Each finding has a test that starts a r
 - Redelivery after a kill waits for nsqd's `--msg-timeout` (60s by default) and a graceful stop requeues with go-nsq's
   default delay (`TestNSQ*` logs show `deferred=10`): latency, not loss, but worth knowing before choosing this system.
 
+**`amqp_1` input was evaluated against RabbitMQ 4.1.8 and is refused** (#3547 proposed it as a starter entry too). A quorum
+queue deletes a message once it was delivered more than the delivery limit (20 by default, 21 deliveries in total) unless
+the queue has a dead-letter exchange, and a connection that dies while holding the message counts as a delivery
+(`TestAMQP1QuorumQueueDropsAfterDeliveryLimit`: one message abandoned by a killed process 21 times, then the queue is
+empty, nothing acknowledged). A crash-looping pipeline would delete the record. The queue's type, limit and dead-letter
+setting are not visible through Bento's `amqp_1` input, so the adapter cannot tell whether continuing is safe. A classic
+queue has no such limit, but the adapter cannot tell which one it is reading. Admission needs an Open-time check of the
+queue through a second interface (RabbitMQ's management API or its AMQP management node) and adapter-only configuration
+for it: a design change, put to DeVaris rather than decided here.
+
 **Unsupported, and refused rather than ignored:** Bloblang and interpolation (`${! ... }`) anywhere in the component
 configuration; the fields `processors`, `batching`, `check`, `mapping`, `bloblang`, `mutation`, `branches`, `cases`;
 `broker`, `switch`, `fallback`, `batched`, `resource`, `read_until`, `sequence`, `inproc`, `dynamic` wrappers; Bento
