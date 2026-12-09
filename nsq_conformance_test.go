@@ -4,13 +4,14 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 package bento
 
 import (
@@ -100,36 +101,36 @@ func (n *nsqd) waitReady(t *testing.T) {
 	t.Fatal("nsqd did not become ready")
 }
 
-func (n *nsqd) http(t testing.TB, method, path string, body string) []byte {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+n.addr(t, "4151")+path, strings.NewReader(body))
+func (n *nsqd) http(tb testing.TB, method, path string, body string) []byte {
+	tb.Helper()
+	req, err := http.NewRequestWithContext(tb.Context(), method, "http://"+n.addr(tb, "4151")+path, strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("nsqd %s %s: %d %s", method, path, resp.StatusCode, b)
+		tb.Fatalf("nsqd %s %s: %d %s", method, path, resp.StatusCode, b)
 	}
 	return b
 }
 
 // createChannel makes the channel exist before anything is published, so a
 // published message has a channel to wait in.
-func (n *nsqd) createChannel(t testing.TB, topic, channel string) {
-	t.Helper()
-	n.http(t, http.MethodPost, "/topic/create?topic="+topic, "")
-	n.http(t, http.MethodPost, "/channel/create?topic="+topic+"&channel="+channel, "")
+func (n *nsqd) createChannel(tb testing.TB, topic, channel string) {
+	tb.Helper()
+	n.http(tb, http.MethodPost, "/topic/create?topic="+topic, "")
+	n.http(tb, http.MethodPost, "/channel/create?topic="+topic+"&channel="+channel, "")
 }
 
-func (n *nsqd) publish(t testing.TB, topic string, bodies ...string) {
-	t.Helper()
+func (n *nsqd) publish(tb testing.TB, topic string, bodies ...string) {
+	tb.Helper()
 	for _, b := range bodies {
-		n.http(t, http.MethodPost, "/pub?topic="+topic, b)
+		n.http(tb, http.MethodPost, "/pub?topic="+topic, b)
 	}
 }
 
@@ -155,13 +156,13 @@ type nsqTopicStats struct {
 	Channels  []nsqChannelStats `json:"channels"`
 }
 
-func (n *nsqd) topicStats(t testing.TB, topic string) (nsqTopicStats, bool) {
-	t.Helper()
+func (n *nsqd) topicStats(tb testing.TB, topic string) (nsqTopicStats, bool) {
+	tb.Helper()
 	var out struct {
 		Topics []nsqTopicStats `json:"topics"`
 	}
-	if err := json.Unmarshal(n.http(t, http.MethodGet, "/stats?format=json&topic="+topic, ""), &out); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(n.http(tb, http.MethodGet, "/stats?format=json&topic="+topic, ""), &out); err != nil {
+		tb.Fatal(err)
 	}
 	if len(out.Topics) == 0 {
 		return nsqTopicStats{}, false
@@ -169,39 +170,39 @@ func (n *nsqd) topicStats(t testing.TB, topic string) (nsqTopicStats, bool) {
 	return out.Topics[0], true
 }
 
-func (n *nsqd) channelStats(t testing.TB, topic, channel string) nsqChannelStats {
-	t.Helper()
-	ts, ok := n.topicStats(t, topic)
+func (n *nsqd) channelStats(tb testing.TB, topic, channel string) nsqChannelStats {
+	tb.Helper()
+	ts, ok := n.topicStats(tb, topic)
 	if !ok {
-		t.Fatalf("topic %q does not exist", topic)
+		tb.Fatalf("topic %q does not exist", topic)
 	}
 	for _, c := range ts.Channels {
 		if c.ChannelName == channel {
 			return c
 		}
 	}
-	t.Fatalf("channel %q does not exist on topic %q", channel, topic)
+	tb.Fatalf("channel %q does not exist on topic %q", channel, topic)
 	return nsqChannelStats{}
 }
 
 // waitPending waits until the channel holds exactly want messages.
-func (n *nsqd) waitPending(t testing.TB, topic, channel string, want int) {
-	t.Helper()
+func (n *nsqd) waitPending(tb testing.TB, topic, channel string, want int) {
+	tb.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	var got int
 	for time.Now().Before(deadline) {
-		got = n.channelStats(t, topic, channel).pending()
+		got = n.channelStats(tb, topic, channel).pending()
 		if got == want {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("channel %s/%s holds %d messages, want %d", topic, channel, got, want)
+	tb.Fatalf("channel %s/%s holds %d messages, want %d", topic, channel, got, want)
 }
 
-func (n *nsqd) inputConfig(t testing.TB, topic, channel string) string {
-	t.Helper()
-	return fmt.Sprintf("nsqd_tcp_addresses: [%q]\nlookupd_http_addresses: []\ntopic: %s\nchannel: %s\n", n.addr(t, "4150"), topic, channel)
+func (n *nsqd) inputConfig(tb testing.TB, topic, channel string) string {
+	tb.Helper()
+	return fmt.Sprintf("nsqd_tcp_addresses: [%q]\nlookupd_http_addresses: []\ntopic: %s\nchannel: %s\n", n.addr(tb, "4150"), topic, channel)
 }
 
 func openNSQSource(t *testing.T, cfg string, forceMaxAttempts bool) *Source {
@@ -218,6 +219,7 @@ func openNSQSource(t *testing.T, cfg string, forceMaxAttempts bool) *Source {
 }
 
 func nsqTopic(t *testing.T) string {
+	t.Helper()
 	name := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
 			return r
@@ -232,21 +234,13 @@ func nsqEnv(cfg, out string) []string {
 	return []string{envInType + "=nsq", envInConfig + "=" + cfg, envOutPath + "=" + out, envSettle + "=300"}
 }
 
-func perBodyCounts(t *testing.T, out string) map[string]int {
-	t.Helper()
-	m := map[string]int{}
-	for line, c := range countLines(t, out) {
-		m[bodyOf(t, line)] += c
-	}
-	return m
-}
-
 // nsqRawConsumer speaks the nsqd TCP protocol directly: it subscribes, takes n
 // messages without finishing any, and drops the connection. go-nsq would hold
 // the connection open until its handlers respond.
-func nsqRawConsumer(t *testing.T, addr, topic, channel string, n int) {
+func nsqRawConsumer(t *testing.T, addr, topic, channel string, n int, afterSub func()) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(t.Context(), "tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +265,7 @@ func nsqRawConsumer(t *testing.T, addr, topic, channel string, n int) {
 	if _, data := frame(); string(data) != "OK" {
 		t.Fatalf("SUB answered %q", data)
 	}
+	afterSub() // the channel exists now
 	fmt.Fprintf(conn, "RDY %d\n", n)
 	for got := 0; got < n; {
 		if ftype, _ := frame(); ftype == 2 { // a message
@@ -291,19 +286,9 @@ func TestNSQEphemeralChannelDeletedOnDisconnect(t *testing.T) {
 	n.createChannel(t, topic, "durable")
 	n.publish(t, topic, "x", "y", "z")
 
-	// The ephemeral channel exists only while a consumer is subscribed; messages
-	// published before it was created do not reach it, so publish again once the
-	// subscription is in place.
-	conn, err := net.DialTimeout("tcp", n.addr(t, "4150"), 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.Close()
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		n.publish(t, topic, "p", "q", "r")
-	}()
-	nsqRawConsumer(t, n.addr(t, "4150"), topic, channel, 3)
+	// The ephemeral channel exists only while a consumer is subscribed, and
+	// messages published before it was created do not reach it.
+	nsqRawConsumer(t, n.addr(t, "4150"), topic, channel, 3, func() { n.publish(t, topic, "p", "q", "r") })
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -335,8 +320,8 @@ func TestNSQOutputLosesAcknowledgedMessagesOnBrokerKill(t *testing.T) {
 		stop     func(testing.TB, *container)
 		wantKept int64
 	}{
-		{"sigkill", func(t testing.TB, c *container) { c.kill(t) }, 0},
-		{"graceful_stop_control", func(t testing.TB, c *container) { c.stop(t) }, 5},
+		{"sigkill", func(tb testing.TB, c *container) { c.kill(t) }, 0},
+		{"graceful_stop_control", func(tb testing.TB, c *container) { c.stop(t) }, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -358,10 +343,10 @@ func TestNSQOutputLosesAcknowledgedMessagesOnBrokerKill(t *testing.T) {
 }
 
 // channelStatsOr returns the pending count of a channel that may not exist.
-func (n *nsqd) channelStatsOr(t testing.TB, topic, channel string) int64 {
-	t.Helper()
-	ts, _ := n.topicStats(t, topic)
-	var total int64 = ts.Depth
+func (n *nsqd) channelStatsOr(tb testing.TB, topic, channel string) int64 {
+	tb.Helper()
+	ts, _ := n.topicStats(tb, topic)
+	total := ts.Depth
 	for _, c := range ts.Channels {
 		if c.ChannelName == channel {
 			total += int64(c.pending())
