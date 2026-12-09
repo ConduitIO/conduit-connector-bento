@@ -173,19 +173,21 @@ const reasonConsumes = "reading consumes the byte stream"
 
 func refusedInputs() map[string]refusal {
 	return map[string]refusal{
-		"generate":               {"C", "synthesizes messages; nothing upstream to redeliver"},
-		"http_server":            {"C", "an HTTP request that times out is answered 408 after the message was already handed on (it keeps flowing), and the sender may or may not retry"},
-		"http_client":            {"C", "polls or streams an endpoint; a message that is not acked is not asked for again"},
-		"stdin":                  {"C", reasonConsumes},
-		"socket":                 {"C", reasonConsumes},
-		"socket_server":          {"C", reasonConsumes},
-		"websocket":              {"C", "reading consumes the stream; no replay"},
-		"file_tail":              {"C", "has no stored offset: a restart starts at the end and skips what was written meanwhile"},
-		"nats":                   {"C", "core NATS has no persistence; a crash after the read loses the message"},
-		"mqtt":                   {"C", "QoS 0 delivery is at-most-once"},
-		"redis_list":             {"C", "BLPOP removes the element on read, before any ack"},
-		"redis_pubsub":           {"C", "Redis pub/sub has no persistence"},
-		"kafka_franz":            {"A-with-silent-reset", "resets silently to the start or end when the committed offset has expired (start_from_oldest); use the native Kafka connector"},
+		"generate":      {"C", "synthesizes messages; nothing upstream to redeliver"},
+		"http_server":   {"C", "an HTTP request that times out is answered 408 after the message was already handed on (it keeps flowing), and the sender may or may not retry"},
+		"http_client":   {"C", "polls or streams an endpoint; a message that is not acked is not asked for again"},
+		"stdin":         {"C", reasonConsumes},
+		"socket":        {"C", reasonConsumes},
+		"socket_server": {"C", reasonConsumes},
+		"websocket":     {"C", "reading consumes the stream; no replay"},
+		"file_tail":     {"C", "has no stored offset: a restart starts at the end and skips what was written meanwhile"},
+		"nats":          {"C", "core NATS has no persistence; a crash after the read loses the message"},
+		"mqtt":          {"C", "QoS 0 delivery is at-most-once"},
+		"redis_list":    {"C", "BLPOP removes the element on read, before any ack"},
+		"redis_pubsub":  {"C", "Redis pub/sub has no persistence"},
+		"kafka_franz":   {"A-with-silent-reset", "resets silently to the start or end when the committed offset has expired (start_from_oldest); use the native Kafka connector"},
+		"nsq": {"A-with-silent-stall", "nsqd deletes a channel's messages with the channel, and the input never subscribes again after that: it idles with no error, and the next start creates the channel anew at the current end of the topic, skipping what was published in between (verified against nsqd v1.3.0, TestNSQChannelDeletedWhileRunningStallsThenSkips); " +
+			"the client also deletes a message after max_attempts deliveries (default 5, TestNSQDefaultMaxAttemptsDropsMessage)"},
 		"kafka":                  {"A-with-silent-reset", "same offset reset behavior as kafka_franz; use the native Kafka connector"},
 		"cockroachdb_changefeed": {"B", "resume state lives in a Bento cache resource that Conduit's checkpoint does not cover"},
 		"aws_kinesis":            {"B", "resume state lives in a DynamoDB checkpoint that Conduit's checkpoint does not cover"},
@@ -205,6 +207,7 @@ func refusedOutputs() map[string]refusal {
 		"switch":         {"E", "routing needs Bloblang"},
 		"fallback":       {"E", "wrapper; hides which child owns a failure"},
 		"retry":          {"E", "wrapper; hides which child owns a failure"},
+		"nsq":            {"E", "nsqd answers a publish from its memory queue and does not fsync before it replies, so a record the output reports as written is lost if nsqd is killed; use a broker that stores before it replies"},
 	}
 }
 
