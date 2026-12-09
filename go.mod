@@ -3,7 +3,7 @@ module github.com/conduitio/conduit-connector-bento
 go 1.27.4
 
 require (
-	github.com/conduitio/conduit-commons v0.13.1
+	github.com/conduitio/conduit-commons v0.14.0
 	github.com/conduitio/conduit-connector-sdk v0.18.2
 	github.com/matryer/is v1.4.1
 	github.com/warpstreamlabs/bento v1.23.0
