@@ -188,6 +188,7 @@ func refusedInputs() map[string]refusal {
 		"kafka_franz":   {"A-with-silent-reset", "resets silently to the start or end when the committed offset has expired (start_from_oldest); use the native Kafka connector"},
 		"nsq": {"A-with-silent-stall", "nsqd deletes a channel's messages with the channel, and the input never subscribes again after that: it idles with no error, and the next start creates the channel anew at the current end of the topic, skipping what was published in between (verified against nsqd v1.3.0, TestNSQChannelDeletedWhileRunningStallsThenSkips); " +
 			"the client also deletes a message after max_attempts deliveries (default 5, TestNSQDefaultMaxAttemptsDropsMessage)"},
+		"amqp_1":                 {"A-conditional", "on RabbitMQ 4 a quorum queue deletes a message after its delivery limit (20 by default; a connection that dies while holding it counts) unless the queue has a dead-letter exchange, and the adapter cannot see the queue's type or limit through Bento (verified against RabbitMQ 4.1.8, TestAMQP1QuorumQueueDropsAfterDeliveryLimit)"},
 		"kafka":                  {"A-with-silent-reset", "same offset reset behavior as kafka_franz; use the native Kafka connector"},
 		"cockroachdb_changefeed": {"B", "resume state lives in a Bento cache resource that Conduit's checkpoint does not cover"},
 		"aws_kinesis":            {"B", "resume state lives in a DynamoDB checkpoint that Conduit's checkpoint does not cover"},

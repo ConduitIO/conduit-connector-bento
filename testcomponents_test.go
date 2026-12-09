@@ -353,6 +353,7 @@ func registerTestComponents() error {
 // testManifest is the production manifest plus the test components.
 func testManifest() *manifest {
 	m := productionManifest()
+	m.inputs["amqp_1"] = amqp1EvidenceEntry() // evidence tests only; production refuses amqp_1
 	m.inputs["nsq"] = nsqEvidenceEntry(false) // evidence tests only; production refuses nsq
 	m.inputs["test_memory"] = &entry{
 		Name: "test_memory", Class: ClassA,
