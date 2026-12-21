@@ -15,7 +15,7 @@ specification:
     restart) and output `file` (fsynced before it reports a write). Config
     values are static: Bloblang, interpolation, processors and Bento batching
     are refused.
-  version: v0.0.1
+  version: v0.1.0
   author: Meroxa, Inc.
   source:
     parameters:
