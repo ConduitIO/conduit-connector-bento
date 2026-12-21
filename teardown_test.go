@@ -16,6 +16,7 @@ package bento
 
 import (
 	"context"
+	"maps"
 	"runtime"
 	"strconv"
 	"strings"
@@ -48,44 +49,54 @@ func TestTeardown_WhileReadIsBlocked(t *testing.T) {
 		{name: "waiting on the input", maxPending: 100, readN: 0, blockedIn: "(*fakeReader).ReadBatch"},
 		{name: "waiting for room under maxPending", maxPending: 1, batches: scripted(1, 1), readN: 1, blockedIn: "(*Source).waitForRoom"},
 	}
+	// Batching off (sdk.batch.size 0, the default) is passthrough mode and
+	// batching on goes through the SDK's read-ahead; the contract is the same
+	// since SDK v0.18.5.
+	modes := map[string]map[string]string{
+		"passthrough": {},
+		"batching":    {"sdk.batch.size": "10", "sdk.batch.delay": "10ms"},
+	}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-			is := is.New(t)
-			ctx := context.Background()
+		for mode, extra := range modes {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+				is := is.New(t)
+				ctx := context.Background()
 
-			f := &fakeReader{batches: tc.batches}
-			s := sdk.SourceWithMiddleware(&Source{newReader: func(*admitted) (inputReader, error) { return f, nil }})
-			cfg := map[string]string{
-				"input.type": "test_memory", "input.config": "queue: fake",
-				"maxPending": strconv.Itoa(tc.maxPending), "shutdownGrace": "2s",
-			}
-			is.NoErr(sdk.Util.ParseConfig(ctx, cfg, s.Config(), Connector.NewSpecification().SourceParams))
-			is.NoErr(s.Open(ctx, nil))
+				f := &fakeReader{batches: tc.batches}
+				s := sdk.SourceWithMiddleware(&Source{newReader: func(*admitted) (inputReader, error) { return f, nil }})
+				cfg := map[string]string{
+					"input.type": "test_memory", "input.config": "queue: fake",
+					"maxPending": strconv.Itoa(tc.maxPending), "shutdownGrace": "2s",
+				}
+				maps.Copy(cfg, extra)
+				is.NoErr(sdk.Util.ParseConfig(ctx, cfg, s.Config(), Connector.NewSpecification().SourceParams))
+				is.NoErr(s.Open(ctx, nil))
 
-			for range tc.readN {
-				_, err := s.Read(ctx)
-				is.NoErr(err)
-			}
-			// Read-ahead blocks inside ReadN on its own; Teardown must stop it.
-			waitForStack(t, tc.blockedIn)
+				for range tc.readN {
+					_, err := s.Read(ctx)
+					is.NoErr(err)
+				}
+				// Read-ahead blocks inside ReadN on its own; Teardown must stop it.
+				waitForStack(t, tc.blockedIn)
 
-			teardownDone := make(chan error, 1)
-			go func() { teardownDone <- s.Teardown(ctx) }()
-			select {
-			case err := <-teardownDone:
-				is.NoErr(err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("Teardown did not return")
-			}
-			f.mu.Lock()
-			is.True(f.closed) // the connector's Teardown ran (not skipped)
-			f.mu.Unlock()
-			// Invariant 1: teardown hands batches back, it never acks them.
-			is.Equal(len(f.nilAcks()), 0)
+				teardownDone := make(chan error, 1)
+				go func() { teardownDone <- s.Teardown(ctx) }()
+				select {
+				case err := <-teardownDone:
+					is.NoErr(err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("Teardown did not return")
+				}
+				f.mu.Lock()
+				is.True(f.closed) // the connector's Teardown ran (not skipped)
+				f.mu.Unlock()
+				// Invariant 1: teardown hands batches back, it never acks them.
+				is.Equal(len(f.nilAcks()), 0)
 
-			is.True(s.Open(ctx, nil) != nil) // Open after Teardown errors
-		})
+				is.True(s.Open(ctx, nil) != nil) // Open after Teardown errors
+			})
+		}
 	}
 }
 

@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/conduitio/conduit-commons v0.14.0
-	github.com/conduitio/conduit-connector-sdk v0.18.4
+	github.com/conduitio/conduit-connector-sdk v0.18.5
 	github.com/matryer/is v1.4.1
 	github.com/warpstreamlabs/bento v1.23.0
 	go.uber.org/goleak v1.3.0
