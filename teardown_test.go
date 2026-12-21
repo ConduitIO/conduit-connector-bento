@@ -53,7 +53,7 @@ func TestTeardown_WhileReadIsBlocked(t *testing.T) {
 	// batching on goes through the SDK's read-ahead; the contract is the same
 	// since SDK v0.18.5.
 	modes := map[string]map[string]string{
-		"passthrough": {},
+		"passthrough": {"sdk.batch.size": "0", "sdk.batch.delay": "0"},
 		"batching":    {"sdk.batch.size": "10", "sdk.batch.delay": "10ms"},
 	}
 	for _, tc := range tests {
@@ -77,8 +77,29 @@ func TestTeardown_WhileReadIsBlocked(t *testing.T) {
 					_, err := s.Read(ctx)
 					is.NoErr(err)
 				}
-				// Read-ahead blocks inside ReadN on its own; Teardown must stop it.
+				readCtx, cancelRead := context.WithCancel(ctx)
+				defer cancelRead()
+				readDone := make(chan struct{})
+				if extra["sdk.batch.size"] == "0" {
+					// Passthrough has no read-ahead goroutine: the caller's
+					// Read blocks in the connector. The SDK cancels the Read
+					// context at Stop and Teardown; the test does the same.
+					go func() {
+						defer close(readDone)
+						_, _ = s.Read(readCtx)
+					}()
+				} else {
+					// Batching: the SDK's read-ahead goroutine blocks inside
+					// ReadN on its own and Teardown stops it.
+					close(readDone)
+				}
 				waitForStack(t, tc.blockedIn)
+				cancelRead()
+				select {
+				case <-readDone:
+				case <-time.After(5 * time.Second):
+					t.Fatal("Read did not return after its context ended")
+				}
 
 				teardownDone := make(chan error, 1)
 				go func() { teardownDone <- s.Teardown(ctx) }()
@@ -129,8 +150,31 @@ func waitForStack(t *testing.T, fn string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no goroutine is blocked in %s; the case does not exercise it", fn)
+			t.Fatalf("no goroutine is blocked in %s; the case does not exercise it\n%s", fn, buf[:n])
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// With batching off the SDK calls Read, not ReadN. Without Source.Read every
+// read fails with "action Read is not implemented". A record read in
+// passthrough mode is acknowledged upstream only after Conduit acks it.
+func TestPassthroughRead_DeliversAndAcksAfterConduit(t *testing.T) {
+	is := is.New(t)
+	ctx := context.Background()
+	f := &fakeReader{batches: scripted(1)}
+	s := sdk.SourceWithMiddleware(&Source{newReader: func(*admitted) (inputReader, error) { return f, nil }})
+	cfg := map[string]string{
+		"input.type": "test_memory", "input.config": "queue: fake",
+		"sdk.batch.size": "0", "sdk.batch.delay": "0",
+	}
+	is.NoErr(sdk.Util.ParseConfig(ctx, cfg, s.Config(), Connector.NewSpecification().SourceParams))
+	is.NoErr(s.Open(ctx, nil))
+
+	rec, err := s.Read(ctx)
+	is.NoErr(err)
+	is.Equal(len(f.nilAcks()), 0) // Invariant 1: not acked on read
+	is.NoErr(s.Ack(ctx, rec.Position))
+	is.Equal(f.nilAcks(), []int{0})
+	is.NoErr(s.Teardown(ctx))
 }

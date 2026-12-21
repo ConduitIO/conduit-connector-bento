@@ -117,6 +117,18 @@ func (s *Source) Open(ctx context.Context, pos opencdc.Position) error {
 	return nil
 }
 
+// Read returns one record. The SDK calls Read, not ReadN, when batching is off
+// (sdk.batch.size 0 and sdk.batch.delay 0, passthrough mode); without it the
+// source fails every read with "action Read is not implemented". It shares
+// ReadN's ledger and ack path, so invariant 1 holds in both modes.
+func (s *Source) Read(ctx context.Context) (opencdc.Record, error) {
+	recs, err := s.ReadN(ctx, 1)
+	if err != nil {
+		return opencdc.Record{}, err
+	}
+	return recs[0], nil
+}
+
 // ReadN returns up to n records. It blocks until there is one, the context is
 // cancelled or the input fails. When the context is cancelled it first returns
 // records it already holds, then the context error (graceful stop).
