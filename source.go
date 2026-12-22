@@ -117,10 +117,11 @@ func (s *Source) Open(ctx context.Context, pos opencdc.Position) error {
 	return nil
 }
 
-// Read returns one record. The SDK calls Read, not ReadN, when batching is off
-// (sdk.batch.size 0 and sdk.batch.delay 0, passthrough mode); without it the
-// source fails every read with "action Read is not implemented". It shares
-// ReadN's ledger and ack path, so invariant 1 holds in both modes.
+// Read returns one record. The SDK's pipeline path reads through ReadN even
+// with batching off, but code that calls Source.Read directly (the SDK
+// acceptance harness, passthrough-mode callers) got "action Read is not
+// implemented" without it. It shares ReadN's ledger and ack path, so
+// invariant 1 holds on both paths.
 func (s *Source) Read(ctx context.Context) (opencdc.Record, error) {
 	recs, err := s.ReadN(ctx, 1)
 	if err != nil {

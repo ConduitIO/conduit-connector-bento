@@ -49,7 +49,7 @@ func TestTeardown_WhileReadIsBlocked(t *testing.T) {
 		{name: "waiting on the input", maxPending: 100, readN: 0, blockedIn: "(*fakeReader).ReadBatch"},
 		{name: "waiting for room under maxPending", maxPending: 1, batches: scripted(1, 1), readN: 1, blockedIn: "(*Source).waitForRoom"},
 	}
-	// Batching off (sdk.batch.size 0, the default) is passthrough mode and
+	// Batching off (sdk.batch.size 0 and sdk.batch.delay 0) is passthrough mode and
 	// batching on goes through the SDK's read-ahead; the contract is the same
 	// since SDK v0.18.5.
 	modes := map[string]map[string]string{
@@ -156,9 +156,9 @@ func waitForStack(t *testing.T, fn string) {
 	}
 }
 
-// With batching off the SDK calls Read, not ReadN. Without Source.Read every
-// read fails with "action Read is not implemented". A record read in
-// passthrough mode is acknowledged upstream only after Conduit acks it.
+// Code that calls Source.Read directly (the SDK acceptance harness) failed with
+// "action Read is not implemented" before Source.Read existed. A record read
+// through Read is acknowledged upstream only after Conduit acks it.
 func TestPassthroughRead_DeliversAndAcksAfterConduit(t *testing.T) {
 	is := is.New(t)
 	ctx := context.Background()
